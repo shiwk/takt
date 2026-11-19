@@ -1,0 +1,6 @@
+[submodule "3rd_party/rapidjson"]
+	path = 3rd_party/rapidjson
+	url = https://github.com/Tencent/rapidjson.git
+[submodule "3rd_party/gtest"]
+	path = 3rd_party/gtest
+	url = https://github.com/google/googletest.git

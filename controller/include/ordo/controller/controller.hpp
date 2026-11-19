@@ -1,0 +1,63 @@
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <string>
+#include <thread>
+
+#include "ordo/agent/agent_spec.hpp"
+#include "ordo/agent/scheduler.hpp"
+#include "ordo/agent/store.hpp"
+#include "ordo/http/http.hpp"
+
+namespace ordo::controller {
+
+class Controller {
+public:
+    struct Config {
+        std::uint16_t port = 0;
+        int maxConcurrency = 4;
+        int leaseSeconds = 60;
+        // Zero disables the background ticker. Tests that use a ManualClock
+        // call Scheduler::tick() directly after advancing it.
+        int tickMs = 100;
+        int maxAttempts = 3;
+        int retryBackoffMs = 1000;
+        int maxBackoffMs = 60000;
+        std::map<std::string, int> runtimeCaps;
+        std::map<std::string, int> modelCaps;
+    };
+
+    explicit Controller(Config config,
+                        std::shared_ptr<agent::Clock> clock =
+                            std::make_shared<agent::SystemClock>());
+    ~Controller();
+
+    Controller(const Controller&) = delete;
+    Controller& operator=(const Controller&) = delete;
+
+    void start();
+    void stop();
+
+    std::uint16_t port() const;
+
+    agent::Scheduler& scheduler() { return *scheduler_; }
+    agent::StateStore& store() { return *store_; }
+    agent::AgentRegistry& registry() { return *registry_; }
+
+private:
+    http::Response handle(const http::Request& request);
+
+    Config config_;
+    std::shared_ptr<agent::Clock> clock_;
+    std::shared_ptr<agent::InMemoryStore> store_;
+    std::shared_ptr<agent::AgentRegistry> registry_;
+    std::shared_ptr<agent::Scheduler> scheduler_;
+    std::unique_ptr<http::HttpServer> server_;
+    std::thread ticker_;
+    std::atomic<bool> running_{false};
+};
+
+} // namespace ordo::controller

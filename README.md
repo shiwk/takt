@@ -1,0 +1,79 @@
+# Ordo
+
+Ordo is a scheduling kernel for multi-agent systems. It owns the outer loop —
+flows, jobs, leases, retries, concurrency budgets, cancellation and an event log
+— and leaves the inner model/tool loop to the agent harness it launches.
+
+The framework is deliberately independent of any single business scenario.
+Agent harnesses (Claude Code, Codex, dsh, or a local fake) plug in through a
+small `Runtime` interface; a controller schedules work and runners execute it
+over a versioned HTTP contract.
+
+## Status
+
+The current implementation is a working, hermetic prototype:
+
+- A modular-monolith controller (scheduler + in-memory store + HTTP server).
+- Contract types: `Flow`, `Job`, `AgentSpec`, `Policy`, `Event`.
+- Stateless runners with lease heartbeats and reclaim, `slots` concurrent jobs,
+  each in its own worker process, and a fake runtime.
+- 44 hermetic tests covering contracts, scheduling, HTTP, runner concurrency
+  and two-runner failover.
+
+This repository contains only the new scheduling kernel. The legacy event-bus
+implementation remains in the separate legacy project while xslplan migrates;
+new modules never depend on it.
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the architecture, contracts,
+API, scheduler invariants and limitations. See
+[docs/DESIGN.md](docs/DESIGN.md) for the target layered event-driven design
+(draft).
+
+## Layout
+
+```text
+agent/              contracts, validation, in-memory store, scheduler
+api/                HTTP server/client (Boost.Beast)
+controller/         controller process and HTTP routes
+runner/             runner loop, runtime interface, fake and process runtimes,
+                    ordo_job_worker (one process per executing job)
+test/unit/          contracts and scheduler tests
+test/integration/   HTTP, runner concurrency and two-runner tests
+scripts/            build.sh, test.sh
+docs/               architecture and design notes
+```
+
+## Build and test
+
+Use the `xslplan-dev:latest` container; the host macOS toolchain is not
+supported.
+
+```bash
+./scripts/build.sh
+./scripts/test.sh
+./scripts/test.sh --output-on-failure
+```
+
+Both scripts default to `/tmp/build`; set `BUILD_DIR` to override.
+
+## Running the demo
+
+```bash
+/tmp/build/ordo_controller --port 18080 --max-concurrency 2 &
+/tmp/build/ordo_runner_app --controller-port 18080 --slots 2 &
+
+curl -s -X POST localhost:18080/v1/flows -d '{
+  "flow": {"name": "demo", "nodes": [
+    {"id": "a", "agent_id": "worker", "input_uri": "fake://ok"},
+    {"id": "b", "agent_id": "worker", "depends_on": ["a"], "input_uri": "fake://ok"}
+  ]},
+  "agents": [{"id": "worker", "runtime": "fake", "model": "model"}]
+}'
+```
+
+The runner starts one `ordo_job_worker` process per executing job; `--slots`
+caps how many run at the same time.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).

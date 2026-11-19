@@ -1,0 +1,106 @@
+#pragma once
+
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "ordo/agent/agent_spec.hpp"
+#include "ordo/agent/event.hpp"
+#include "ordo/agent/flow.hpp"
+#include "ordo/agent/job.hpp"
+#include "ordo/agent/store.hpp"
+#include "ordo/agent/types.hpp"
+
+namespace ordo::agent {
+
+struct SchedulerConfig {
+    // Zero means unlimited. The default is intentionally small: a controller
+    // should require an explicit decision before it runs many agents at once.
+    int maxConcurrency = 4;
+    Timestamp leaseMs = 60'000;
+    int maxAttempts = 3;
+    Timestamp retryBackoffMs = 1'000;
+    Timestamp maxBackoffMs = 60'000;
+    // Optional caps keyed by runtime name ("claude-code", "codex", "dsh") and
+    // by model name. Zero means unlimited.
+    std::map<std::string, int> runtimeCaps;
+    std::map<std::string, int> modelCaps;
+};
+
+struct CompleteResult {
+    bool accepted = false;
+    std::string reason;
+};
+
+// The scheduler is the only component that mutates job lifecycle state. It is
+// deliberately synchronous and in-process: the HTTP layer calls it from the
+// server thread and the controller ticker calls tick().
+class Scheduler {
+public:
+    Scheduler(std::shared_ptr<StateStore> store,
+              std::shared_ptr<AgentRegistry> registry,
+              SchedulerConfig config,
+              std::shared_ptr<Clock> clock);
+
+    // Registers the supplied agents, validates the DAG, creates one Job per
+    // node and queues the roots. A non-empty idempotency key makes the call
+    // safe to repeat; the original flow is returned unchanged.
+    Flow submitFlow(const FlowSpec& spec,
+                    const std::vector<AgentSpec>& agents,
+                    const std::string& idempotencyKey = {});
+
+    // Atomically leases up to `slots` runnable jobs to `runnerId`.
+    std::vector<Job> claim(const std::string& runnerId, int slots);
+
+    // Records a terminal result. A runner that lost its lease, or that is not
+    // the current owner, is rejected with accepted=false.
+    CompleteResult complete(const std::string& jobId,
+                            const std::string& runnerId,
+                            bool success,
+                            const std::string& resultUri,
+                            const std::string& error);
+
+    bool heartbeatJob(const std::string& jobId, const std::string& runnerId);
+
+    // Reclaims expired leases and refreshes flow status. Safe to call at any
+    // time; the controller calls it on a timer, and claim() calls it first.
+    void tick();
+
+    // Cancels every non-terminal job in the flow. Returns false if the flow
+    // does not exist or is already terminal.
+    bool cancelFlow(const std::string& flowId);
+
+    std::optional<Flow> getFlow(const std::string& flowId) const;
+    std::vector<Job> listJobs(const std::string& flowId) const;
+    std::vector<Event> listEvents(const std::string& flowId,
+                                  std::uint64_t afterSeq = 0) const;
+
+    const SchedulerConfig& config() const { return config_; }
+    std::shared_ptr<StateStore> store() const { return store_; }
+    std::shared_ptr<AgentRegistry> registry() const { return registry_; }
+
+private:
+    void appendEvent(const std::string& type,
+                     const std::string& flowId,
+                     const std::string& jobId,
+                     const std::string& dataJson);
+
+    void promoteDependentsLocked(const std::string& flowId);
+    void cancelDependentsLocked(const std::string& flowId);
+    void updateFlowStatusLocked(const std::string& flowId);
+    void reclaimExpiredLocked();
+    Timestamp backoffMs(int attempts) const;
+
+    std::shared_ptr<StateStore> store_;
+    std::shared_ptr<AgentRegistry> registry_;
+    SchedulerConfig config_;
+    std::shared_ptr<Clock> clock_;
+
+    mutable std::mutex mutex_;
+};
+
+} // namespace ordo::agent

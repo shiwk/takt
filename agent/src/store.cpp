@@ -1,0 +1,249 @@
+#include "ordo/agent/store.hpp"
+
+#include <algorithm>
+#include <stdexcept>
+
+namespace ordo::agent {
+
+void InMemoryStore::createFlow(const Flow& flow)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (flows_.find(flow.id) != flows_.end())
+        throw std::runtime_error("flow already exists: " + flow.id);
+    flows_.emplace(flow.id, flow);
+}
+
+std::optional<Flow> InMemoryStore::getFlow(const std::string& flowId) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = flows_.find(flowId);
+    if (it == flows_.end())
+        return std::nullopt;
+    return it->second;
+}
+
+void InMemoryStore::updateFlow(const Flow& flow)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = flows_.find(flow.id);
+    if (it == flows_.end())
+        throw std::runtime_error("flow not found: " + flow.id);
+    it->second = flow;
+}
+
+std::optional<Flow> InMemoryStore::findFlowByIdempotencyKey(const std::string& key) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = flowIdempotency_.find(key);
+    if (it == flowIdempotency_.end())
+        return std::nullopt;
+    const auto flow = flows_.find(it->second);
+    if (flow == flows_.end())
+        return std::nullopt;
+    return flow->second;
+}
+
+void InMemoryStore::saveFlowIdempotencyKey(const std::string& key, const std::string& flowId)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    flowIdempotency_[key] = flowId;
+}
+
+void InMemoryStore::createJob(const Job& job)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (jobs_.find(job.id) != jobs_.end())
+        throw std::runtime_error("job already exists: " + job.id);
+    jobs_.emplace(job.id, job);
+}
+
+std::optional<Job> InMemoryStore::getJob(const std::string& jobId) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = jobs_.find(jobId);
+    if (it == jobs_.end())
+        return std::nullopt;
+    return it->second;
+}
+
+void InMemoryStore::updateJob(const Job& job)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = jobs_.find(job.id);
+    if (it == jobs_.end())
+        throw std::runtime_error("job not found: " + job.id);
+    it->second = job;
+}
+
+std::vector<Job> InMemoryStore::listJobs() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<Job> result;
+    result.reserve(jobs_.size());
+    for (const auto& entry : jobs_)
+        result.push_back(entry.second);
+    std::sort(result.begin(), result.end(), [](const Job& left, const Job& right) {
+        if (left.createdAtMs != right.createdAtMs)
+            return left.createdAtMs < right.createdAtMs;
+        return left.id < right.id;
+    });
+    return result;
+}
+
+std::vector<Job> InMemoryStore::listJobs(const std::string& flowId) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<Job> result;
+    for (const auto& entry : jobs_) {
+        if (entry.second.flowId == flowId)
+            result.push_back(entry.second);
+    }
+    std::sort(result.begin(), result.end(), [](const Job& left, const Job& right) {
+        if (left.createdAtMs != right.createdAtMs)
+            return left.createdAtMs < right.createdAtMs;
+        return left.id < right.id;
+    });
+    return result;
+}
+
+bool InMemoryStore::tryMarkRunning(const std::string& jobId,
+                                   const std::string& runnerId,
+                                   Timestamp nowMs,
+                                   Timestamp leaseMs)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = jobs_.find(jobId);
+    if (it == jobs_.end())
+        return false;
+
+    Job& job = it->second;
+    if (job.status != JobStatus::Queued)
+        return false;
+    if (nowMs < job.availableAtMs)
+        return false;
+    if (job.attempts >= job.maxAttempts)
+        return false;
+
+    job.status = JobStatus::Running;
+    ++job.attempts;
+    if (job.startedAtMs == 0)
+        job.startedAtMs = nowMs;
+    job.leaseOwner = runnerId;
+    job.leaseExpiresAtMs = nowMs + leaseMs;
+    job.updatedAtMs = nowMs;
+    return true;
+}
+
+bool InMemoryStore::tryCompleteJob(const std::string& jobId,
+                                   const std::string& runnerId,
+                                   bool success,
+                                   const std::string& resultUri,
+                                   const std::string& error,
+                                   Timestamp nowMs)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = jobs_.find(jobId);
+    if (it == jobs_.end())
+        return false;
+
+    Job& job = it->second;
+    if (job.status != JobStatus::Running)
+        return false;
+    if (job.leaseOwner != runnerId)
+        return false;
+    // At the deadline the lease is already expired; a completion that arrives
+    // after it must lose to the reclaim path.
+    if (nowMs >= job.leaseExpiresAtMs)
+        return false;
+
+    job.status = success ? JobStatus::Succeeded : JobStatus::Failed;
+    job.resultUri = success ? resultUri : std::string{};
+    job.error = success ? std::string{} : error;
+    job.finishedAtMs = nowMs;
+    job.updatedAtMs = nowMs;
+    job.leaseOwner.clear();
+    job.leaseExpiresAtMs = 0;
+    return true;
+}
+
+bool InMemoryStore::tryHeartbeatJob(const std::string& jobId,
+                                    const std::string& runnerId,
+                                    Timestamp nowMs,
+                                    Timestamp leaseMs)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = jobs_.find(jobId);
+    if (it == jobs_.end())
+        return false;
+
+    Job& job = it->second;
+    if (job.status != JobStatus::Running)
+        return false;
+    if (job.leaseOwner != runnerId)
+        return false;
+    if (nowMs >= job.leaseExpiresAtMs)
+        return false;
+
+    job.leaseExpiresAtMs = nowMs + leaseMs;
+    job.updatedAtMs = nowMs;
+    return true;
+}
+
+bool InMemoryStore::tryReclaimExpired(const std::string& jobId, Timestamp nowMs)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = jobs_.find(jobId);
+    if (it == jobs_.end())
+        return false;
+
+    Job& job = it->second;
+    if (job.status != JobStatus::Running)
+        return false;
+    if (nowMs < job.leaseExpiresAtMs)
+        return false;
+
+    job.status = JobStatus::Queued;
+    job.leaseOwner.clear();
+    job.leaseExpiresAtMs = 0;
+    job.availableAtMs = nowMs;
+    job.updatedAtMs = nowMs;
+    return true;
+}
+
+void InMemoryStore::appendEvent(const Event& event)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    Event stored = event;
+    stored.seq = ++nextEventSeq_;
+    events_.push_back(std::move(stored));
+}
+
+std::vector<Event> InMemoryStore::listEvents(const std::string& flowId,
+                                             std::uint64_t afterSeq) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<Event> result;
+    for (const Event& event : events_) {
+        if (event.flowId == flowId && event.seq > afterSeq)
+            result.push_back(event);
+    }
+    return result;
+}
+
+void InMemoryStore::upsertRunner(const RunnerInfo& runner)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    runners_[runner.id] = runner;
+}
+
+std::vector<RunnerInfo> InMemoryStore::listRunners() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<RunnerInfo> result;
+    result.reserve(runners_.size());
+    for (const auto& entry : runners_)
+        result.push_back(entry.second);
+    return result;
+}
+
+} // namespace ordo::agent

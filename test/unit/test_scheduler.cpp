@@ -1,0 +1,509 @@
+#include <gtest/gtest.h>
+
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "ordo/agent/scheduler.hpp"
+
+namespace {
+
+using namespace ordo::agent;
+
+AgentSpec makeAgent(const std::string& id,
+                    const std::string& runtime = "fake",
+                    const std::string& model = "model")
+{
+    AgentSpec spec;
+    spec.id = id;
+    spec.runtime = runtime;
+    spec.model = model;
+    return spec;
+}
+
+FlowNode makeNode(const std::string& id,
+                  const std::string& agentId,
+                  std::vector<std::string> dependsOn = {},
+                  const std::string& inputUri = "fake://ok",
+                  int priority = 0)
+{
+    FlowNode node;
+    node.id = id;
+    node.agentId = agentId;
+    node.dependsOn = std::move(dependsOn);
+    node.inputUri = inputUri;
+    node.priority = priority;
+    return node;
+}
+
+SchedulerConfig defaultConfig()
+{
+    SchedulerConfig config;
+    config.maxConcurrency = 4;
+    config.leaseMs = 1000;
+    config.maxAttempts = 2;
+    config.retryBackoffMs = 100;
+    config.maxBackoffMs = 1000;
+    return config;
+}
+
+struct Fixture {
+    std::shared_ptr<ManualClock> clock = std::make_shared<ManualClock>(1700000000000LL);
+    std::shared_ptr<InMemoryStore> store = std::make_shared<InMemoryStore>();
+    std::shared_ptr<AgentRegistry> registry = std::make_shared<AgentRegistry>();
+    SchedulerConfig config;
+    std::unique_ptr<Scheduler> scheduler;
+
+    explicit Fixture(SchedulerConfig schedulerConfig = defaultConfig())
+        : config(std::move(schedulerConfig))
+    {
+        scheduler = std::make_unique<Scheduler>(store, registry, config, clock);
+    }
+
+    Flow submit(const FlowSpec& spec,
+                const std::vector<AgentSpec>& agents,
+                const std::string& key = {})
+    {
+        return scheduler->submitFlow(spec, agents, key);
+    }
+
+    std::vector<Job> claim(const std::string& runner, int slots = 1)
+    {
+        return scheduler->claim(runner, slots);
+    }
+
+    void complete(const Job& job,
+                  bool success,
+                  const std::string& runner = "runner",
+                  const std::string& error = "boom")
+    {
+        const CompleteResult result = scheduler->complete(
+            job.id, runner, success, success ? "artifact://result" : std::string{}, error);
+        ASSERT_TRUE(result.accepted) << result.reason;
+    }
+};
+
+std::optional<Job> findByNode(const std::vector<Job>& jobs, const std::string& nodeId)
+{
+    for (const Job& job : jobs) {
+        if (job.nodeId == nodeId)
+            return job;
+    }
+    return std::nullopt;
+}
+
+std::size_t countEvents(const std::vector<Event>& events, const std::string& type)
+{
+    std::size_t count = 0;
+    for (const Event& event : events) {
+        if (event.type == type)
+            ++count;
+    }
+    return count;
+}
+
+FlowSpec twoNodeFlow()
+{
+    FlowSpec spec;
+    spec.name = "two-node";
+    spec.nodes.push_back(makeNode("root", "worker"));
+    spec.nodes.push_back(makeNode("child", "worker", {"root"}));
+    return spec;
+}
+
+} // namespace
+
+TEST(SchedulerTest, SubmitQueuesRootsAndBlocksDependents)
+{
+    Fixture fixture;
+    const Flow flow = fixture.submit(twoNodeFlow(), {makeAgent("worker")});
+
+    const auto jobs = fixture.scheduler->listJobs(flow.id);
+    ASSERT_EQ(2u, jobs.size());
+
+    const auto root = findByNode(jobs, "root");
+    const auto child = findByNode(jobs, "child");
+    ASSERT_TRUE(root.has_value());
+    ASSERT_TRUE(child.has_value());
+    EXPECT_EQ(JobStatus::Queued, root->status);
+    EXPECT_EQ(JobStatus::Blocked, child->status);
+    EXPECT_EQ(FlowStatus::Queued, flow.status);
+
+    const auto events = fixture.scheduler->listEvents(flow.id);
+    EXPECT_EQ(1u, countEvents(events, "flow.submitted"));
+    EXPECT_EQ(1u, countEvents(events, "job.queued"));
+}
+
+TEST(SchedulerTest, ClaimingAJobMovesTheFlowToRunning)
+{
+    Fixture fixture;
+    const Flow flow = fixture.submit(twoNodeFlow(), {makeAgent("worker")});
+
+    const auto claimed = fixture.claim("runner");
+    ASSERT_EQ(1u, claimed.size());
+    EXPECT_EQ(FlowStatus::Running, fixture.scheduler->getFlow(flow.id)->status);
+}
+
+TEST(SchedulerTest, SuccessfulCompletionPromotesDependents)
+{
+    Fixture fixture;
+    const Flow flow = fixture.submit(twoNodeFlow(), {makeAgent("worker")});
+
+    auto claimed = fixture.claim("runner");
+    ASSERT_EQ(1u, claimed.size());
+    EXPECT_EQ("root", claimed[0].nodeId);
+    fixture.complete(claimed[0], true);
+
+    auto jobs = fixture.scheduler->listJobs(flow.id);
+    ASSERT_TRUE(findByNode(jobs, "child").has_value());
+    EXPECT_EQ(JobStatus::Queued, findByNode(jobs, "child")->status);
+
+    claimed = fixture.claim("runner");
+    ASSERT_EQ(1u, claimed.size());
+    EXPECT_EQ("child", claimed[0].nodeId);
+    fixture.complete(claimed[0], true);
+
+    jobs = fixture.scheduler->listJobs(flow.id);
+    EXPECT_EQ(JobStatus::Succeeded, findByNode(jobs, "root")->status);
+    EXPECT_EQ(JobStatus::Succeeded, findByNode(jobs, "child")->status);
+    EXPECT_EQ(FlowStatus::Succeeded, fixture.scheduler->getFlow(flow.id)->status);
+}
+
+TEST(SchedulerTest, GlobalConcurrencyCapIsEnforced)
+{
+    SchedulerConfig config = defaultConfig();
+    config.maxConcurrency = 1;
+    Fixture capped(config);
+
+    FlowSpec spec;
+    spec.name = "parallel";
+    spec.nodes.push_back(makeNode("one", "worker"));
+    spec.nodes.push_back(makeNode("two", "worker"));
+    const Flow flow = capped.submit(spec, {makeAgent("worker")});
+
+    const auto first = capped.claim("runner", 10);
+    ASSERT_EQ(1u, first.size());
+
+    auto jobs = capped.scheduler->listJobs(flow.id);
+    int running = 0;
+    int queued = 0;
+    for (const Job& job : jobs) {
+        if (job.status == JobStatus::Running)
+            ++running;
+        if (job.status == JobStatus::Queued)
+            ++queued;
+    }
+    EXPECT_EQ(1, running);
+    EXPECT_EQ(1, queued);
+
+    capped.complete(first[0], true);
+    const auto second = capped.claim("runner", 10);
+    ASSERT_EQ(1u, second.size());
+    EXPECT_NE(first[0].id, second[0].id);
+}
+
+TEST(SchedulerTest, PerRuntimeCapIsEnforced)
+{
+    SchedulerConfig config = defaultConfig();
+    config.maxConcurrency = 10;
+    config.runtimeCaps["fast"] = 1;
+    Fixture fixture(config);
+
+    FlowSpec spec;
+    spec.name = "runtime-caps";
+    spec.nodes.push_back(makeNode("fast-one", "fast-agent"));
+    spec.nodes.push_back(makeNode("fast-two", "fast-agent"));
+    spec.nodes.push_back(makeNode("slow-one", "slow-agent"));
+
+    const Flow flow = fixture.submit(
+        spec, {makeAgent("fast-agent", "fast"), makeAgent("slow-agent", "slow")});
+
+    const auto claimed = fixture.claim("runner", 10);
+    ASSERT_EQ(2u, claimed.size());
+
+    int fast = 0;
+    int slow = 0;
+    for (const Job& job : claimed) {
+        if (job.runtime == "fast")
+            ++fast;
+        if (job.runtime == "slow")
+            ++slow;
+    }
+    EXPECT_EQ(1, fast);
+    EXPECT_EQ(1, slow);
+
+    const auto jobs = fixture.scheduler->listJobs(flow.id);
+    int queuedFast = 0;
+    for (const Job& job : jobs) {
+        if (job.runtime == "fast" && job.status == JobStatus::Queued)
+            ++queuedFast;
+    }
+    EXPECT_EQ(1, queuedFast);
+}
+
+TEST(SchedulerTest, PerModelCapIsEnforced)
+{
+    SchedulerConfig config = defaultConfig();
+    config.maxConcurrency = 10;
+    config.modelCaps["m1"] = 1;
+    Fixture fixture(config);
+
+    FlowSpec spec;
+    spec.name = "model-caps";
+    spec.nodes.push_back(makeNode("m1-one", "m1-agent"));
+    spec.nodes.push_back(makeNode("m1-two", "m1-agent"));
+    spec.nodes.push_back(makeNode("m2-one", "m2-agent"));
+
+    fixture.submit(spec,
+                   {makeAgent("m1-agent", "fake", "m1"),
+                    makeAgent("m2-agent", "fake", "m2")});
+
+    const auto claimed = fixture.claim("runner", 10);
+    ASSERT_EQ(2u, claimed.size());
+
+    int m1 = 0;
+    int m2 = 0;
+    for (const Job& job : claimed) {
+        if (job.model == "m1")
+            ++m1;
+        if (job.model == "m2")
+            ++m2;
+    }
+    EXPECT_EQ(1, m1);
+    EXPECT_EQ(1, m2);
+}
+
+TEST(SchedulerTest, PerFlowCapIsEnforcedAcrossFlows)
+{
+    SchedulerConfig config = defaultConfig();
+    config.maxConcurrency = 10;
+    Fixture fixture(config);
+
+    FlowSpec firstSpec;
+    firstSpec.name = "first";
+    firstSpec.maxConcurrency = 1;
+    firstSpec.nodes.push_back(makeNode("a1", "worker"));
+    firstSpec.nodes.push_back(makeNode("a2", "worker"));
+
+    FlowSpec secondSpec;
+    secondSpec.name = "second";
+    secondSpec.maxConcurrency = 1;
+    secondSpec.nodes.push_back(makeNode("b1", "worker"));
+    secondSpec.nodes.push_back(makeNode("b2", "worker"));
+
+    const Flow first = fixture.submit(firstSpec, {makeAgent("worker")});
+    const Flow second = fixture.submit(secondSpec, {makeAgent("worker")});
+
+    const auto claimed = fixture.claim("runner", 10);
+    ASSERT_EQ(2u, claimed.size());
+
+    int firstCount = 0;
+    int secondCount = 0;
+    for (const Job& job : claimed) {
+        if (job.flowId == first.id)
+            ++firstCount;
+        if (job.flowId == second.id)
+            ++secondCount;
+    }
+    EXPECT_EQ(1, firstCount);
+    EXPECT_EQ(1, secondCount);
+}
+
+TEST(SchedulerTest, HigherPriorityIsClaimedFirst)
+{
+    Fixture fixture;
+    FlowSpec spec;
+    spec.name = "priority";
+    spec.nodes.push_back(makeNode("low", "worker", {}, "fake://ok", 0));
+    spec.nodes.push_back(makeNode("high", "worker", {}, "fake://ok", 10));
+
+    fixture.submit(spec, {makeAgent("worker")});
+    const auto claimed = fixture.claim("runner", 1);
+    ASSERT_EQ(1u, claimed.size());
+    EXPECT_EQ("high", claimed[0].nodeId);
+}
+
+TEST(SchedulerTest, FailureRetriesAfterBackoff)
+{
+    Fixture fixture;
+    FlowSpec spec;
+    spec.name = "retry";
+    spec.nodes.push_back(makeNode("only", "worker"));
+    const Flow flow = fixture.submit(spec, {makeAgent("worker")});
+
+    const auto first = fixture.claim("runner");
+    ASSERT_EQ(1u, first.size());
+    fixture.complete(first[0], false);
+
+    auto jobs = fixture.scheduler->listJobs(flow.id);
+    ASSERT_EQ(JobStatus::Queued, jobs[0].status);
+    EXPECT_EQ(1, jobs[0].attempts);
+    EXPECT_EQ(fixture.clock->nowMs() + 100, jobs[0].availableAtMs);
+
+    EXPECT_TRUE(fixture.claim("runner").empty());
+    fixture.clock->advance(99);
+    EXPECT_TRUE(fixture.claim("runner").empty());
+    fixture.clock->advance(1);
+
+    const auto second = fixture.claim("runner");
+    ASSERT_EQ(1u, second.size());
+    EXPECT_EQ(2, second[0].attempts);
+    fixture.complete(second[0], true);
+
+    jobs = fixture.scheduler->listJobs(flow.id);
+    EXPECT_EQ(JobStatus::Succeeded, jobs[0].status);
+    EXPECT_EQ(FlowStatus::Succeeded, fixture.scheduler->getFlow(flow.id)->status);
+}
+
+TEST(SchedulerTest, ExhaustedRetriesFailTheFlowAndCancelDependents)
+{
+    Fixture fixture;
+    const Flow flow = fixture.submit(twoNodeFlow(), {makeAgent("worker")});
+
+    const auto claimed = fixture.claim("runner");
+    ASSERT_EQ(1u, claimed.size());
+    // The default budget in this fixture is 2; fail both attempts.
+    fixture.complete(claimed[0], false);
+    fixture.clock->advance(100);
+    const auto retried = fixture.claim("runner");
+    ASSERT_EQ(1u, retried.size());
+    fixture.complete(retried[0], false);
+
+    const auto jobs = fixture.scheduler->listJobs(flow.id);
+    EXPECT_EQ(JobStatus::Failed, findByNode(jobs, "root")->status);
+    EXPECT_EQ(JobStatus::Canceled, findByNode(jobs, "child")->status);
+    EXPECT_EQ(FlowStatus::Failed, fixture.scheduler->getFlow(flow.id)->status);
+    EXPECT_TRUE(fixture.claim("runner").empty());
+
+    const auto events = fixture.scheduler->listEvents(flow.id);
+    EXPECT_EQ(1u, countEvents(events, "job.failed"));
+    EXPECT_EQ(1u, countEvents(events, "job.canceled"));
+    EXPECT_EQ(1u, countEvents(events, "flow.failed"));
+}
+
+TEST(SchedulerTest, ExpiredLeaseIsReclaimedAndCanBeCompletedByANewRunner)
+{
+    Fixture fixture;
+    FlowSpec spec;
+    spec.name = "lease-retry";
+    spec.nodes.push_back(makeNode("only", "worker"));
+    const Flow flow = fixture.submit(spec, {makeAgent("worker")});
+
+    const auto first = fixture.claim("runner-a");
+    ASSERT_EQ(1u, first.size());
+
+    fixture.clock->advance(1001);
+    fixture.scheduler->tick();
+
+    auto jobs = fixture.scheduler->listJobs(flow.id);
+    const auto root = findByNode(jobs, "only");
+    ASSERT_TRUE(root.has_value());
+    EXPECT_EQ(JobStatus::Queued, root->status);
+    EXPECT_EQ(1, root->attempts);
+    EXPECT_TRUE(root->leaseOwner.empty());
+
+    const auto second = fixture.claim("runner-b");
+    ASSERT_EQ(1u, second.size());
+    EXPECT_EQ(first[0].id, second[0].id);
+
+    const auto stale = fixture.scheduler->complete(
+        first[0].id, "runner-a", true, "artifact://stale", {});
+    EXPECT_FALSE(stale.accepted);
+
+    fixture.complete(second[0], true, "runner-b");
+    jobs = fixture.scheduler->listJobs(flow.id);
+    EXPECT_EQ(JobStatus::Succeeded, findByNode(jobs, "only")->status);
+    EXPECT_EQ(FlowStatus::Succeeded, fixture.scheduler->getFlow(flow.id)->status);
+}
+
+TEST(SchedulerTest, ExpiredLeaseWithoutRetriesFailsTheJob)
+{
+    SchedulerConfig config = defaultConfig();
+    config.maxAttempts = 1;
+    Fixture fixture(config);
+
+    FlowSpec spec;
+    spec.name = "lease-failure";
+    spec.nodes.push_back(makeNode("only", "worker"));
+    const Flow flow = fixture.submit(spec, {makeAgent("worker")});
+
+    const auto claimed = fixture.claim("runner");
+    ASSERT_EQ(1u, claimed.size());
+
+    fixture.clock->advance(1001);
+    fixture.scheduler->tick();
+
+    const auto jobs = fixture.scheduler->listJobs(flow.id);
+    ASSERT_EQ(1u, jobs.size());
+    EXPECT_EQ(JobStatus::Failed, jobs[0].status);
+    EXPECT_EQ("lease expired", jobs[0].error);
+    EXPECT_EQ(FlowStatus::Failed, fixture.scheduler->getFlow(flow.id)->status);
+}
+
+TEST(SchedulerTest, DuplicateCompletionIsRejected)
+{
+    Fixture fixture;
+    const Flow flow = fixture.submit(twoNodeFlow(), {makeAgent("worker")});
+    const auto claimed = fixture.claim("runner");
+    ASSERT_EQ(1u, claimed.size());
+
+    fixture.complete(claimed[0], true);
+    const auto duplicate = fixture.scheduler->complete(
+        claimed[0].id, "runner", true, "artifact://again", {});
+    EXPECT_FALSE(duplicate.accepted);
+    EXPECT_EQ(FlowStatus::Running, fixture.scheduler->getFlow(flow.id)->status);
+}
+
+TEST(SchedulerTest, IdempotencyKeyReturnsTheOriginalFlow)
+{
+    Fixture fixture;
+    FlowSpec spec;
+    spec.name = "idempotent";
+    spec.nodes.push_back(makeNode("only", "worker"));
+
+    const Flow first = fixture.submit(spec, {makeAgent("worker")}, "client-key");
+    const Flow second = fixture.submit(spec, {makeAgent("worker")}, "client-key");
+
+    EXPECT_EQ(first.id, second.id);
+    EXPECT_EQ(1u, fixture.scheduler->listJobs(first.id).size());
+}
+
+TEST(SchedulerTest, CancelStopsJobsAndRejectsLateCompletion)
+{
+    Fixture fixture;
+    const Flow flow = fixture.submit(twoNodeFlow(), {makeAgent("worker")});
+    const auto claimed = fixture.claim("runner");
+    ASSERT_EQ(1u, claimed.size());
+
+    EXPECT_TRUE(fixture.scheduler->cancelFlow(flow.id));
+
+    const auto jobs = fixture.scheduler->listJobs(flow.id);
+    for (const Job& job : jobs)
+        EXPECT_EQ(JobStatus::Canceled, job.status);
+    EXPECT_EQ(FlowStatus::Canceled, fixture.scheduler->getFlow(flow.id)->status);
+
+    const auto late = fixture.scheduler->complete(
+        claimed[0].id, "runner", true, "artifact://late", {});
+    EXPECT_FALSE(late.accepted);
+    EXPECT_TRUE(fixture.claim("runner").empty());
+    EXPECT_FALSE(fixture.scheduler->cancelFlow(flow.id));
+}
+
+TEST(SchedulerTest, EventCursorResumesAfterASequence)
+{
+    Fixture fixture;
+    const Flow flow = fixture.submit(twoNodeFlow(), {makeAgent("worker")});
+
+    const auto initial = fixture.scheduler->listEvents(flow.id);
+    ASSERT_FALSE(initial.empty());
+    const std::uint64_t cursor = initial.back().seq;
+    EXPECT_TRUE(fixture.scheduler->listEvents(flow.id, cursor).empty());
+
+    EXPECT_TRUE(fixture.scheduler->cancelFlow(flow.id));
+    const auto after = fixture.scheduler->listEvents(flow.id, cursor);
+    ASSERT_FALSE(after.empty());
+    EXPECT_NE(std::string::npos, after.front().type.find("canceled"));
+    EXPECT_EQ(1u, countEvents(after, "flow.canceled"));
+}

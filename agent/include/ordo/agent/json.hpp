@@ -1,0 +1,61 @@
+#pragma once
+
+#include <rapidjson/document.h>
+
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "ordo/agent/agent_spec.hpp"
+#include "ordo/agent/event.hpp"
+#include "ordo/agent/flow.hpp"
+#include "ordo/agent/job.hpp"
+#include "ordo/agent/policy.hpp"
+#include "ordo/agent/store.hpp"
+
+namespace ordo::agent {
+
+class JsonError final : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
+rapidjson::Document parseJsonObject(const std::string& text);
+
+std::string toJson(const Policy& policy);
+std::string toJson(const AgentSpec& spec);
+std::string toJson(const Job& job);
+std::string toJson(const FlowSpec& spec);
+std::string toJson(const Flow& flow);
+std::string toJson(const Event& event);
+std::string toJson(const RunnerInfo& runner);
+
+Policy policyFromJson(const rapidjson::Value& value);
+AgentSpec agentSpecFromJson(const rapidjson::Value& value);
+Job jobFromJson(const rapidjson::Value& value);
+FlowSpec flowSpecFromJson(const rapidjson::Value& value);
+Flow flowFromJson(const rapidjson::Value& value);
+Event eventFromJson(const rapidjson::Value& value);
+RunnerInfo runnerInfoFromJson(const rapidjson::Value& value);
+
+// Body of POST /v1/flows. Agents are submitted together with the flow so the
+// controller never has to trust a mutable global registry at admission time.
+struct SubmitRequest {
+    std::string idempotencyKey;
+    FlowSpec flow;
+    std::vector<AgentSpec> agents;
+};
+
+SubmitRequest submitRequestFromJson(const rapidjson::Document& document);
+
+// Small helpers shared by the HTTP layer and tests.
+std::string jsonString(const rapidjson::Value& object,
+                       const char* key,
+                       const std::string& fallback = {});
+int jsonInt(const rapidjson::Value& object, const char* key, int fallback = 0);
+std::int64_t jsonInt64(const rapidjson::Value& object,
+                       const char* key,
+                       std::int64_t fallback = 0);
+bool jsonBool(const rapidjson::Value& object, const char* key, bool fallback = false);
+
+} // namespace ordo::agent

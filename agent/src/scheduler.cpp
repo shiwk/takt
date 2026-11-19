@@ -1,0 +1,548 @@
+#include "ordo/agent/scheduler.hpp"
+
+#include <rapidjson/document.h>
+#include <rapidjson/stringbuffer.h>
+#include <rapidjson/writer.h>
+
+#include <algorithm>
+#include <set>
+#include <stdexcept>
+
+namespace ordo::agent {
+namespace {
+
+const FlowNode* findNode(const FlowSpec& spec, const std::string& nodeId)
+{
+    for (const FlowNode& node : spec.nodes) {
+        if (node.id == nodeId)
+            return &node;
+    }
+    return nullptr;
+}
+
+std::string jsonQuote(const std::string& value)
+{
+    rapidjson::Document document;
+    document.SetString(value.c_str(),
+                       static_cast<rapidjson::SizeType>(value.size()),
+                       document.GetAllocator());
+    rapidjson::StringBuffer buffer;
+    rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+    document.Accept(writer);
+    return std::string(buffer.GetString(), buffer.GetSize());
+}
+
+std::string queuedData(const std::string& nodeId)
+{
+    return "{\"node\":" + jsonQuote(nodeId) + "}";
+}
+
+std::string startedData(const std::string& runner, int attempt)
+{
+    return "{\"runner\":" + jsonQuote(runner) + ",\"attempt\":" + std::to_string(attempt) + "}";
+}
+
+std::string succeededData(const std::string& resultUri)
+{
+    return "{\"result_uri\":" + jsonQuote(resultUri) + "}";
+}
+
+std::string retryData(int attempt, Timestamp availableAtMs, const std::string& error)
+{
+    return "{\"attempt\":" + std::to_string(attempt)
+        + ",\"available_at_ms\":" + std::to_string(availableAtMs)
+        + ",\"error\":" + jsonQuote(error) + "}";
+}
+
+std::string failedData(const std::string& error)
+{
+    return "{\"error\":" + jsonQuote(error) + "}";
+}
+
+std::string leaseExpiredData(const std::string& previousRunner, int attempt)
+{
+    return "{\"previous_runner\":" + jsonQuote(previousRunner)
+        + ",\"attempt\":" + std::to_string(attempt) + "}";
+}
+
+std::string canceledData(const std::string& reason)
+{
+    return "{\"reason\":" + jsonQuote(reason) + "}";
+}
+
+} // namespace
+
+Scheduler::Scheduler(std::shared_ptr<StateStore> store,
+                     std::shared_ptr<AgentRegistry> registry,
+                     SchedulerConfig config,
+                     std::shared_ptr<Clock> clock)
+    : store_(std::move(store))
+    , registry_(std::move(registry))
+    , config_(std::move(config))
+    , clock_(std::move(clock))
+{
+    if (!store_ || !registry_ || !clock_)
+        throw std::invalid_argument("Scheduler dependencies must not be null");
+    if (config_.maxAttempts < 1)
+        config_.maxAttempts = 1;
+    if (config_.leaseMs <= 0)
+        config_.leaseMs = 60'000;
+    if (config_.retryBackoffMs < 0)
+        config_.retryBackoffMs = 0;
+    if (config_.maxBackoffMs < config_.retryBackoffMs)
+        config_.maxBackoffMs = config_.retryBackoffMs;
+}
+
+Flow Scheduler::submitFlow(const FlowSpec& spec,
+                           const std::vector<AgentSpec>& agents,
+                           const std::string& idempotencyKey)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    const Timestamp now = clock_->nowMs();
+
+    if (!idempotencyKey.empty()) {
+        const auto existing = store_->findFlowByIdempotencyKey(idempotencyKey);
+        if (existing)
+            return *existing;
+    }
+
+    for (const AgentSpec& agent : agents)
+        registry_->add(agent);
+
+    const ValidationResult validation = validateFlow(spec, *registry_);
+    if (!validation.ok)
+        throw std::invalid_argument(validation.error);
+
+    Flow flow;
+    flow.id = newId("flow");
+    flow.spec = spec;
+    flow.status = FlowStatus::Queued;
+    flow.createdAtMs = now;
+    flow.updatedAtMs = now;
+    store_->createFlow(flow);
+
+    if (!idempotencyKey.empty())
+        store_->saveFlowIdempotencyKey(idempotencyKey, flow.id);
+
+    appendEvent("flow.submitted", flow.id, "",
+                "{\"nodes\":" + std::to_string(spec.nodes.size()) + "}");
+
+    for (const FlowNode& node : spec.nodes) {
+        const auto agent = registry_->get(node.agentId);
+        if (!agent)
+            throw std::invalid_argument("unknown agent: " + node.agentId);
+
+        Job job;
+        job.id = newId("job");
+        job.flowId = flow.id;
+        job.nodeId = node.id;
+        job.agentSpecId = node.agentId;
+        job.runtime = agent->runtime;
+        job.model = agent->model;
+        job.status = node.dependsOn.empty() ? JobStatus::Queued : JobStatus::Blocked;
+        job.priority = node.priority;
+        job.attempts = 0;
+        job.maxAttempts = node.maxAttempts > 0 ? node.maxAttempts : config_.maxAttempts;
+        job.availableAtMs = now;
+        job.createdAtMs = now;
+        job.updatedAtMs = now;
+        job.inputUri = node.inputUri;
+        job.idempotencyKey = flow.id + "/" + node.id;
+        store_->createJob(job);
+
+        if (job.status == JobStatus::Queued)
+            appendEvent("job.queued", flow.id, job.id, queuedData(node.id));
+    }
+
+    return flow;
+}
+
+std::vector<Job> Scheduler::claim(const std::string& runnerId, int slots)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    reclaimExpiredLocked();
+
+    const Timestamp now = clock_->nowMs();
+    if (slots <= 0)
+        return {};
+
+    const std::vector<Job> all = store_->listJobs();
+    int runningTotal = 0;
+    std::map<std::string, int> runningByRuntime;
+    std::map<std::string, int> runningByModel;
+    std::map<std::string, int> runningByFlow;
+
+    for (const Job& job : all) {
+        if (job.status != JobStatus::Running)
+            continue;
+        ++runningTotal;
+        ++runningByRuntime[job.runtime];
+        ++runningByModel[job.model];
+        ++runningByFlow[job.flowId];
+    }
+
+    if (config_.maxConcurrency > 0 && runningTotal >= config_.maxConcurrency)
+        return {};
+
+    std::vector<Job> candidates;
+    for (const Job& job : all) {
+        if (job.status == JobStatus::Queued && job.availableAtMs <= now
+            && job.attempts < job.maxAttempts) {
+            candidates.push_back(job);
+        }
+    }
+
+    std::sort(candidates.begin(), candidates.end(), [](const Job& left, const Job& right) {
+        if (left.priority != right.priority)
+            return left.priority > right.priority;
+        if (left.createdAtMs != right.createdAtMs)
+            return left.createdAtMs < right.createdAtMs;
+        return left.id < right.id;
+    });
+
+    std::vector<Job> claimed;
+    std::set<std::string> touchedFlows;
+    for (const Job& candidate : candidates) {
+        if (static_cast<int>(claimed.size()) >= slots)
+            break;
+        if (config_.maxConcurrency > 0 && runningTotal >= config_.maxConcurrency)
+            break;
+
+        const auto runtimeCap = config_.runtimeCaps.find(candidate.runtime);
+        if (runtimeCap != config_.runtimeCaps.end() && runtimeCap->second > 0
+            && runningByRuntime[candidate.runtime] >= runtimeCap->second) {
+            continue;
+        }
+
+        const auto modelCap = config_.modelCaps.find(candidate.model);
+        if (modelCap != config_.modelCaps.end() && modelCap->second > 0
+            && runningByModel[candidate.model] >= modelCap->second) {
+            continue;
+        }
+
+        const auto flow = store_->getFlow(candidate.flowId);
+        if (flow && flow->spec.maxConcurrency > 0
+            && runningByFlow[candidate.flowId] >= flow->spec.maxConcurrency) {
+            continue;
+        }
+
+        if (!store_->tryMarkRunning(candidate.id, runnerId, now, config_.leaseMs))
+            continue;
+
+        const auto updated = store_->getJob(candidate.id);
+        if (!updated)
+            continue;
+
+        claimed.push_back(*updated);
+        touchedFlows.insert(updated->flowId);
+        ++runningTotal;
+        ++runningByRuntime[updated->runtime];
+        ++runningByModel[updated->model];
+        ++runningByFlow[updated->flowId];
+        appendEvent("job.started", updated->flowId, updated->id,
+                    startedData(runnerId, updated->attempts));
+    }
+
+    // Leasing a job moves its flow from queued to running even when the
+    // controller timer is disabled.
+    for (const std::string& flowId : touchedFlows)
+        updateFlowStatusLocked(flowId);
+
+    return claimed;
+}
+
+CompleteResult Scheduler::complete(const std::string& jobId,
+                                   const std::string& runnerId,
+                                   bool success,
+                                   const std::string& resultUri,
+                                   const std::string& error)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    const Timestamp now = clock_->nowMs();
+
+    if (!store_->tryCompleteJob(jobId, runnerId, success, resultUri, error, now))
+        return {false, "job is not running under this runner or its lease expired"};
+
+    const auto stored = store_->getJob(jobId);
+    if (!stored)
+        return {false, "job disappeared"};
+
+    Job job = *stored;
+    if (success) {
+        appendEvent("job.succeeded", job.flowId, job.id, succeededData(job.resultUri));
+        promoteDependentsLocked(job.flowId);
+    } else if (job.attempts < job.maxAttempts) {
+        job.status = JobStatus::Queued;
+        job.availableAtMs = now + backoffMs(job.attempts);
+        job.finishedAtMs = 0;
+        job.leaseOwner.clear();
+        job.leaseExpiresAtMs = 0;
+        job.updatedAtMs = now;
+        store_->updateJob(job);
+        appendEvent("job.retry_scheduled", job.flowId, job.id,
+                    retryData(job.attempts, job.availableAtMs, job.error));
+    } else {
+        job.status = JobStatus::Failed;
+        job.finishedAtMs = now;
+        job.leaseOwner.clear();
+        job.leaseExpiresAtMs = 0;
+        job.updatedAtMs = now;
+        store_->updateJob(job);
+        appendEvent("job.failed", job.flowId, job.id, failedData(job.error));
+        cancelDependentsLocked(job.flowId);
+    }
+
+    updateFlowStatusLocked(job.flowId);
+    return {true, {}};
+}
+
+bool Scheduler::heartbeatJob(const std::string& jobId, const std::string& runnerId)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return store_->tryHeartbeatJob(jobId, runnerId, clock_->nowMs(), config_.leaseMs);
+}
+
+void Scheduler::tick()
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    reclaimExpiredLocked();
+}
+
+bool Scheduler::cancelFlow(const std::string& flowId)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto storedFlow = store_->getFlow(flowId);
+    if (!storedFlow || isTerminal(storedFlow->status))
+        return false;
+
+    const Timestamp now = clock_->nowMs();
+    Flow flow = *storedFlow;
+    for (const Job& existing : store_->listJobs(flowId)) {
+        if (isTerminal(existing.status))
+            continue;
+        Job job = existing;
+        job.status = JobStatus::Canceled;
+        job.error = "flow canceled";
+        job.finishedAtMs = now;
+        job.updatedAtMs = now;
+        job.leaseOwner.clear();
+        job.leaseExpiresAtMs = 0;
+        store_->updateJob(job);
+        appendEvent("job.canceled", flowId, job.id, canceledData(job.error));
+    }
+
+    flow.status = FlowStatus::Canceled;
+    flow.updatedAtMs = now;
+    store_->updateFlow(flow);
+    appendEvent("flow.canceled", flowId, "", canceledData("flow canceled"));
+    return true;
+}
+
+std::optional<Flow> Scheduler::getFlow(const std::string& flowId) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return store_->getFlow(flowId);
+}
+
+std::vector<Job> Scheduler::listJobs(const std::string& flowId) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return store_->listJobs(flowId);
+}
+
+std::vector<Event> Scheduler::listEvents(const std::string& flowId,
+                                         std::uint64_t afterSeq) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return store_->listEvents(flowId, afterSeq);
+}
+
+void Scheduler::appendEvent(const std::string& type,
+                            const std::string& flowId,
+                            const std::string& jobId,
+                            const std::string& dataJson)
+{
+    Event event;
+    event.id = newId("evt");
+    event.source = "ordo/controller";
+    event.type = type;
+    event.subject = jobId.empty() ? "flows/" + flowId : "jobs/" + jobId;
+    event.timeMs = clock_->nowMs();
+    event.flowId = flowId;
+    event.jobId = jobId;
+    event.correlationId = flowId;
+    event.dataJson = dataJson;
+    store_->appendEvent(event);
+}
+
+void Scheduler::promoteDependentsLocked(const std::string& flowId)
+{
+    const auto flow = store_->getFlow(flowId);
+    if (!flow)
+        return;
+
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        const Timestamp now = clock_->nowMs();
+        const std::vector<Job> jobs = store_->listJobs(flowId);
+        std::map<std::string, JobStatus> statusByNode;
+        for (const Job& job : jobs)
+            statusByNode[job.nodeId] = job.status;
+
+        for (const Job& existing : jobs) {
+            if (existing.status != JobStatus::Blocked)
+                continue;
+
+            const FlowNode* node = findNode(flow->spec, existing.nodeId);
+            if (!node)
+                continue;
+
+            bool allSucceeded = true;
+            bool dependencyFailed = false;
+            for (const std::string& dependency : node->dependsOn) {
+                const auto it = statusByNode.find(dependency);
+                if (it == statusByNode.end() || it->second != JobStatus::Succeeded)
+                    allSucceeded = false;
+                if (it != statusByNode.end()
+                    && (it->second == JobStatus::Failed || it->second == JobStatus::Canceled)) {
+                    dependencyFailed = true;
+                }
+            }
+
+            Job job = existing;
+            if (dependencyFailed) {
+                job.status = JobStatus::Canceled;
+                job.error = "dependency failed";
+                job.finishedAtMs = now;
+                job.updatedAtMs = now;
+                store_->updateJob(job);
+                appendEvent("job.canceled", flowId, job.id, canceledData(job.error));
+                statusByNode[job.nodeId] = job.status;
+                changed = true;
+            } else if (allSucceeded) {
+                job.status = JobStatus::Queued;
+                job.availableAtMs = now;
+                job.error.clear();
+                job.updatedAtMs = now;
+                store_->updateJob(job);
+                appendEvent("job.queued", flowId, job.id, queuedData(job.nodeId));
+                statusByNode[job.nodeId] = job.status;
+                changed = true;
+            }
+        }
+    }
+}
+
+void Scheduler::cancelDependentsLocked(const std::string& flowId)
+{
+    // Promotion also handles cancellation of blocked nodes whose dependency
+    // fails, so one reconciliation path is enough.
+    promoteDependentsLocked(flowId);
+}
+
+void Scheduler::updateFlowStatusLocked(const std::string& flowId)
+{
+    const auto stored = store_->getFlow(flowId);
+    if (!stored || isTerminal(stored->status))
+        return;
+
+    const std::vector<Job> jobs = store_->listJobs(flowId);
+    bool anyRunning = false;
+    bool anyPending = false;
+    bool anySucceeded = false;
+    bool anyFailed = false;
+    bool anyCanceled = false;
+
+    for (const Job& job : jobs) {
+        switch (job.status) {
+        case JobStatus::Running:
+            anyRunning = true;
+            break;
+        case JobStatus::Queued:
+        case JobStatus::Blocked:
+            anyPending = true;
+            break;
+        case JobStatus::Succeeded:
+            anySucceeded = true;
+            break;
+        case JobStatus::Failed:
+            anyFailed = true;
+            break;
+        case JobStatus::Canceled:
+            anyCanceled = true;
+            break;
+        }
+    }
+
+    FlowStatus next = stored->status;
+    if (anyRunning)
+        next = FlowStatus::Running;
+    else if (anyPending)
+        next = anySucceeded ? FlowStatus::Running : FlowStatus::Queued;
+    else if (anyFailed)
+        next = FlowStatus::Failed;
+    else if (anyCanceled)
+        next = FlowStatus::Canceled;
+    else
+        next = FlowStatus::Succeeded;
+
+    if (next == stored->status)
+        return;
+
+    Flow flow = *stored;
+    flow.status = next;
+    flow.updatedAtMs = clock_->nowMs();
+    store_->updateFlow(flow);
+    appendEvent(std::string("flow.") + flowStatusName(next), flowId, "", "{}");
+}
+
+void Scheduler::reclaimExpiredLocked()
+{
+    const Timestamp now = clock_->nowMs();
+    std::set<std::string> affectedFlows;
+
+    for (const Job& job : store_->listJobs()) {
+        if (job.status != JobStatus::Running || job.leaseExpiresAtMs > now)
+            continue;
+        if (!store_->tryReclaimExpired(job.id, now))
+            continue;
+
+        const auto stored = store_->getJob(job.id);
+        if (!stored)
+            continue;
+
+        Job updated = *stored;
+        affectedFlows.insert(updated.flowId);
+        if (updated.attempts >= updated.maxAttempts) {
+            updated.status = JobStatus::Failed;
+            updated.error = "lease expired";
+            updated.finishedAtMs = now;
+            updated.updatedAtMs = now;
+            store_->updateJob(updated);
+            appendEvent("job.failed", updated.flowId, updated.id, failedData(updated.error));
+            cancelDependentsLocked(updated.flowId);
+        } else {
+            appendEvent("job.lease_expired", updated.flowId, updated.id,
+                        leaseExpiredData(job.leaseOwner, updated.attempts));
+        }
+    }
+
+    for (const std::string& flowId : affectedFlows)
+        updateFlowStatusLocked(flowId);
+}
+
+Timestamp Scheduler::backoffMs(int attempts) const
+{
+    Timestamp delay = config_.retryBackoffMs;
+    for (int i = 1; i < attempts && delay < config_.maxBackoffMs; ++i) {
+        if (delay > config_.maxBackoffMs / 2) {
+            delay = config_.maxBackoffMs;
+            break;
+        }
+        delay *= 2;
+    }
+    return std::min(delay, config_.maxBackoffMs);
+}
+
+} // namespace ordo::agent

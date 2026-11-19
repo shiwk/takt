@@ -1,0 +1,386 @@
+#include "ordo/controller/controller.hpp"
+
+#include <rapidjson/document.h>
+#include <rapidjson/stringbuffer.h>
+#include <rapidjson/writer.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <stdexcept>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "ordo/agent/json.hpp"
+
+namespace ordo::controller {
+namespace {
+
+using agent::Job;
+using agent::RunnerInfo;
+
+std::string quote(const std::string& value)
+{
+    rapidjson::Document document;
+    document.SetString(value.c_str(),
+                       static_cast<rapidjson::SizeType>(value.size()),
+                       document.GetAllocator());
+    rapidjson::StringBuffer buffer;
+    rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+    document.Accept(writer);
+    return std::string(buffer.GetString(), buffer.GetSize());
+}
+
+http::Response errorResponse(int status, const std::string& message)
+{
+    return {status, "{\"error\":" + quote(message) + "}", "application/json"};
+}
+
+http::Response jsonResponse(int status, const std::string& body)
+{
+    return {status, body, "application/json"};
+}
+
+std::pair<std::string, std::string> splitTarget(const std::string& target)
+{
+    const auto position = target.find('?');
+    if (position == std::string::npos)
+        return {target, {}};
+    return {target.substr(0, position), target.substr(position + 1)};
+}
+
+std::vector<std::string> splitPath(const std::string& path)
+{
+    std::vector<std::string> segments;
+    std::size_t start = 0;
+    while (start < path.size()) {
+        const std::size_t slash = path.find('/', start);
+        const std::size_t end = slash == std::string::npos ? path.size() : slash;
+        if (end > start)
+            segments.push_back(path.substr(start, end - start));
+        if (slash == std::string::npos)
+            break;
+        start = slash + 1;
+    }
+    return segments;
+}
+
+std::string queryParam(const std::string& query, const std::string& key)
+{
+    std::size_t start = 0;
+    while (start <= query.size()) {
+        const std::size_t end = query.find('&', start);
+        const std::string part = query.substr(
+            start, end == std::string::npos ? std::string::npos : end - start);
+        const std::size_t equals = part.find('=');
+        if (equals != std::string::npos && part.substr(0, equals) == key)
+            return part.substr(equals + 1);
+        if (end == std::string::npos)
+            break;
+        start = end + 1;
+    }
+    return {};
+}
+
+std::string jobsArray(const std::vector<Job>& jobs)
+{
+    std::string body = "[";
+    for (std::size_t i = 0; i < jobs.size(); ++i) {
+        if (i > 0)
+            body += ',';
+        body += agent::toJson(jobs[i]);
+    }
+    body += ']';
+    return body;
+}
+
+std::string eventsArray(const std::vector<agent::Event>& events)
+{
+    std::string body = "[";
+    for (std::size_t i = 0; i < events.size(); ++i) {
+        if (i > 0)
+            body += ',';
+        body += agent::toJson(events[i]);
+    }
+    body += ']';
+    return body;
+}
+
+const RunnerInfo* findRunner(const std::vector<RunnerInfo>& runners, const std::string& id)
+{
+    for (const RunnerInfo& runner : runners) {
+        if (runner.id == id)
+            return &runner;
+    }
+    return nullptr;
+}
+
+} // namespace
+
+Controller::Controller(Config config, std::shared_ptr<agent::Clock> clock)
+    : config_(config)
+    , clock_(std::move(clock))
+    , store_(std::make_shared<agent::InMemoryStore>())
+    , registry_(std::make_shared<agent::AgentRegistry>())
+{
+    if (!clock_)
+        clock_ = std::make_shared<agent::SystemClock>();
+
+    agent::SchedulerConfig schedulerConfig;
+    schedulerConfig.maxConcurrency = config_.maxConcurrency;
+    schedulerConfig.leaseMs = static_cast<agent::Timestamp>(config_.leaseSeconds) * 1000;
+    schedulerConfig.maxAttempts = config_.maxAttempts;
+    schedulerConfig.retryBackoffMs = config_.retryBackoffMs;
+    schedulerConfig.maxBackoffMs = config_.maxBackoffMs;
+    schedulerConfig.runtimeCaps = config_.runtimeCaps;
+    schedulerConfig.modelCaps = config_.modelCaps;
+
+    scheduler_ = std::make_shared<agent::Scheduler>(
+        store_, registry_, schedulerConfig, clock_);
+    server_ = std::make_unique<http::HttpServer>(
+        "127.0.0.1",
+        config_.port,
+        [this](const http::Request& request) { return handle(request); });
+}
+
+Controller::~Controller()
+{
+    stop();
+}
+
+void Controller::start()
+{
+    if (running_.load())
+        return;
+
+    server_->start();
+    running_.store(true);
+
+    if (config_.tickMs > 0) {
+        ticker_ = std::thread([this] {
+            while (running_.load()) {
+                for (int slept = 0; slept < config_.tickMs && running_.load(); slept += 10) {
+                    const int slice = std::min(10, config_.tickMs - slept);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(slice));
+                }
+                if (!running_.load())
+                    break;
+                scheduler_->tick();
+            }
+        });
+    }
+}
+
+void Controller::stop()
+{
+    if (!running_.exchange(false))
+        return;
+    if (ticker_.joinable())
+        ticker_.join();
+    server_->stop();
+}
+
+std::uint16_t Controller::port() const
+{
+    return server_->port();
+}
+
+http::Response Controller::handle(const http::Request& request)
+{
+    try {
+        const auto target = splitTarget(request.target);
+        const std::vector<std::string> segments = splitPath(target.first);
+
+        if (segments.size() == 2 && segments[0] == "v1" && segments[1] == "health"
+            && request.method == "GET") {
+            const std::string body = "{\"status\":\"ok\",\"jobs\":"
+                + std::to_string(store_->listJobs().size())
+                + ",\"agents\":" + std::to_string(registry_->list().size())
+                + ",\"runners\":" + std::to_string(store_->listRunners().size()) + "}";
+            return jsonResponse(200, body);
+        }
+
+        if (segments.size() == 2 && segments[0] == "v1" && segments[1] == "agents"
+            && request.method == "GET") {
+            std::string body = "{\"agents\":[";
+            const auto agents = registry_->list();
+            for (std::size_t i = 0; i < agents.size(); ++i) {
+                if (i > 0)
+                    body += ',';
+                body += agent::toJson(agents[i]);
+            }
+            body += "]}";
+            return jsonResponse(200, body);
+        }
+
+        if (segments.size() == 2 && segments[0] == "v1" && segments[1] == "flows"
+            && request.method == "POST") {
+            const rapidjson::Document document = agent::parseJsonObject(request.body);
+            const agent::SubmitRequest submit = agent::submitRequestFromJson(document);
+            const agent::Flow flow = scheduler_->submitFlow(
+                submit.flow, submit.agents, submit.idempotencyKey);
+            return jsonResponse(201, agent::toJson(flow));
+        }
+
+        if (segments.size() >= 3 && segments[0] == "v1" && segments[1] == "flows") {
+            const std::string& flowId = segments[2];
+
+            if (segments.size() == 3 && request.method == "GET") {
+                const auto flow = scheduler_->getFlow(flowId);
+                if (!flow)
+                    return errorResponse(404, "flow not found");
+                return jsonResponse(
+                    200,
+                    "{\"flow\":" + agent::toJson(*flow)
+                        + ",\"jobs\":" + jobsArray(scheduler_->listJobs(flowId)) + "}");
+            }
+
+            if (segments.size() == 4 && segments[3] == "events"
+                && request.method == "GET") {
+                if (!scheduler_->getFlow(flowId))
+                    return errorResponse(404, "flow not found");
+
+                std::uint64_t after = 0;
+                const std::string afterText = queryParam(target.second, "after");
+                if (!afterText.empty()) {
+                    try {
+                        std::size_t consumed = 0;
+                        after = std::stoull(afterText, &consumed);
+                        if (consumed != afterText.size())
+                            throw std::invalid_argument("trailing characters");
+                    } catch (const std::exception&) {
+                        return errorResponse(400, "after must be an unsigned integer");
+                    }
+                }
+
+                return jsonResponse(
+                    200,
+                    "{\"events\":" + eventsArray(scheduler_->listEvents(flowId, after)) + "}");
+            }
+
+            if (segments.size() == 4 && segments[3] == "cancel"
+                && request.method == "POST") {
+                const auto flow = scheduler_->getFlow(flowId);
+                if (!flow)
+                    return errorResponse(404, "flow not found");
+                if (agent::isTerminal(flow->status))
+                    return errorResponse(409, "flow is already terminal");
+                if (!scheduler_->cancelFlow(flowId))
+                    return errorResponse(409, "flow could not be canceled");
+                return jsonResponse(200, "{\"canceled\":true}");
+            }
+        }
+
+        if (segments.size() == 3 && segments[0] == "v1" && segments[1] == "runners"
+            && segments[2] == "register" && request.method == "POST") {
+            const rapidjson::Document document = agent::parseJsonObject(request.body);
+            const std::string id = agent::jsonString(document, "id");
+            if (id.empty())
+                return errorResponse(400, "runner id is required");
+
+            RunnerInfo runner;
+            runner.id = id;
+            runner.slots = std::max(1, agent::jsonInt(document, "slots", 1));
+            runner.runtime = agent::jsonString(document, "runtime");
+            runner.lastHeartbeatMs = clock_->nowMs();
+            store_->upsertRunner(runner);
+            return jsonResponse(200, agent::toJson(runner));
+        }
+
+        if (segments.size() == 2 && segments[0] == "v1" && segments[1] == "runners"
+            && request.method == "GET") {
+            std::string body = "{\"runners\":[";
+            const auto runners = store_->listRunners();
+            for (std::size_t i = 0; i < runners.size(); ++i) {
+                if (i > 0)
+                    body += ',';
+                body += agent::toJson(runners[i]);
+            }
+            body += "]}";
+            return jsonResponse(200, body);
+        }
+
+        if (segments.size() == 4 && segments[0] == "v1" && segments[1] == "runners"
+            && segments[3] == "heartbeat" && request.method == "POST") {
+            const std::string& runnerId = segments[2];
+            const auto runners = store_->listRunners();
+            const RunnerInfo* found = findRunner(runners, runnerId);
+            if (!found)
+                return errorResponse(404, "runner not found");
+
+            RunnerInfo runner = *found;
+            if (!request.body.empty()) {
+                const rapidjson::Document document = agent::parseJsonObject(request.body);
+                runner.slots = std::max(1, agent::jsonInt(document, "slots", runner.slots));
+                const std::string runtime = agent::jsonString(document, "runtime");
+                if (!runtime.empty())
+                    runner.runtime = runtime;
+            }
+            runner.lastHeartbeatMs = clock_->nowMs();
+            store_->upsertRunner(runner);
+            return jsonResponse(200, agent::toJson(runner));
+        }
+
+        if (segments.size() == 4 && segments[0] == "v1" && segments[1] == "runners"
+            && segments[3] == "lease" && request.method == "POST") {
+            const std::string& runnerId = segments[2];
+            const auto runners = store_->listRunners();
+            if (!findRunner(runners, runnerId))
+                return errorResponse(404, "runner not found");
+
+            int slots = 1;
+            if (!request.body.empty()) {
+                const rapidjson::Document document = agent::parseJsonObject(request.body);
+                slots = std::max(1, agent::jsonInt(document, "slots", slots));
+            }
+
+            const auto jobs = scheduler_->claim(runnerId, slots);
+            return jsonResponse(200, "{\"jobs\":" + jobsArray(jobs) + "}");
+        }
+
+        if (segments.size() == 4 && segments[0] == "v1" && segments[1] == "jobs"
+            && segments[3] == "heartbeat" && request.method == "POST") {
+            const rapidjson::Document document = agent::parseJsonObject(request.body);
+            const std::string runnerId = agent::jsonString(document, "runner_id");
+            if (runnerId.empty())
+                return errorResponse(400, "runner_id is required");
+
+            if (!scheduler_->heartbeatJob(segments[2], runnerId))
+                return errorResponse(409, "lease is no longer valid");
+            return jsonResponse(200, "{\"accepted\":true}");
+        }
+
+        if (segments.size() == 4 && segments[0] == "v1" && segments[1] == "jobs"
+            && segments[3] == "complete" && request.method == "POST") {
+            const rapidjson::Document document = agent::parseJsonObject(request.body);
+            const std::string runnerId = agent::jsonString(document, "runner_id");
+            if (runnerId.empty())
+                return errorResponse(400, "runner_id is required");
+
+            const agent::CompleteResult result = scheduler_->complete(
+                segments[2],
+                runnerId,
+                agent::jsonBool(document, "success", false),
+                agent::jsonString(document, "result_uri"),
+                agent::jsonString(document, "error"));
+
+            if (!result.accepted) {
+                return jsonResponse(
+                    409,
+                    "{\"accepted\":false,\"reason\":" + quote(result.reason) + "}");
+            }
+            return jsonResponse(200, "{\"accepted\":true}");
+        }
+
+        return errorResponse(404, "not found");
+    } catch (const agent::JsonError& error) {
+        return errorResponse(400, error.what());
+    } catch (const std::invalid_argument& error) {
+        return errorResponse(400, error.what());
+    } catch (const std::exception&) {
+        return errorResponse(500, "internal error");
+    }
+}
+
+} // namespace ordo::controller

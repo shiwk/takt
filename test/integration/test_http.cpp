@@ -1,0 +1,287 @@
+#include <gtest/gtest.h>
+
+#include <rapidjson/document.h>
+
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "ordo/agent/json.hpp"
+#include "ordo/controller/controller.hpp"
+#include "ordo/http/http.hpp"
+
+namespace {
+
+using namespace ordo;
+
+class HttpTest : public ::testing::Test {
+protected:
+    void SetUp() override
+    {
+        controller::Controller::Config config;
+        config.port = 0;
+        config.maxConcurrency = 4;
+        config.leaseSeconds = 10;
+        config.tickMs = 0;
+        config.maxAttempts = 2;
+        config.retryBackoffMs = 10;
+
+        clock_ = std::make_shared<agent::ManualClock>(1700000000000LL);
+        controller_ = std::make_unique<controller::Controller>(config, clock_);
+        controller_->start();
+        client_ = std::make_unique<http::HttpClient>("127.0.0.1", controller_->port());
+    }
+
+    void TearDown() override
+    {
+        if (controller_)
+            controller_->stop();
+    }
+
+    std::string flowBody() const
+    {
+        agent::AgentSpec worker;
+        worker.id = "worker";
+        worker.runtime = "fake";
+        worker.model = "model";
+
+        agent::FlowNode root;
+        root.id = "root";
+        root.agentId = "worker";
+        root.inputUri = "fake://ok";
+
+        agent::FlowNode child;
+        child.id = "child";
+        child.agentId = "worker";
+        child.dependsOn = {"root"};
+        child.inputUri = "fake://ok";
+
+        agent::FlowSpec spec;
+        spec.name = "http-flow";
+        spec.nodes = {root, child};
+
+        return "{\"flow\":" + agent::toJson(spec)
+            + ",\"agents\":[" + agent::toJson(worker) + "]}";
+    }
+
+    std::string submitFlow()
+    {
+        const auto result = client_->post("/v1/flows", flowBody());
+        EXPECT_TRUE(result.ok) << result.error;
+        EXPECT_EQ(201, result.status) << result.body;
+        if (!result.ok || result.status != 201)
+            return {};
+
+        const auto document = agent::parseJsonObject(result.body);
+        const auto it = document.FindMember("id");
+        if (it == document.MemberEnd() || !it->value.IsString())
+            return {};
+        return it->value.GetString();
+    }
+
+    std::optional<std::string> leaseJob(const std::string& runnerId)
+    {
+        const auto result = client_->post(
+            "/v1/runners/" + runnerId + "/lease", "{\"slots\":1}");
+        EXPECT_TRUE(result.ok) << result.error;
+        EXPECT_EQ(200, result.status) << result.body;
+        if (!result.ok || result.status != 200)
+            return std::nullopt;
+
+        const auto document = agent::parseJsonObject(result.body);
+        const auto jobs = document.FindMember("jobs");
+        if (jobs == document.MemberEnd() || !jobs->value.IsArray() || jobs->value.Empty())
+            return std::nullopt;
+        return std::string(jobs->value[0]["id"].GetString());
+    }
+
+    void registerRunner(const std::string& runnerId)
+    {
+        const auto result = client_->post(
+            "/v1/runners/register",
+            "{\"id\":\"" + runnerId + "\",\"slots\":1,\"runtime\":\"fake\"}");
+        EXPECT_TRUE(result.ok) << result.error;
+        EXPECT_EQ(200, result.status) << result.body;
+    }
+
+    std::shared_ptr<agent::ManualClock> clock_;
+    std::unique_ptr<controller::Controller> controller_;
+    std::unique_ptr<http::HttpClient> client_;
+};
+
+} // namespace
+
+TEST_F(HttpTest, HealthEndpointResponds)
+{
+    const auto result = client_->get("/v1/health");
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_EQ(200, result.status);
+    const auto document = agent::parseJsonObject(result.body);
+    EXPECT_STREQ("ok", document["status"].GetString());
+}
+
+TEST_F(HttpTest, SubmitLeaseCompleteAndReadEvents)
+{
+    const std::string flowId = submitFlow();
+    ASSERT_FALSE(flowId.empty());
+
+    auto flowResult = client_->get("/v1/flows/" + flowId);
+    ASSERT_TRUE(flowResult.ok) << flowResult.error;
+    ASSERT_EQ(200, flowResult.status);
+    auto flowDocument = agent::parseJsonObject(flowResult.body);
+    EXPECT_STREQ("queued", flowDocument["flow"]["status"].GetString());
+    ASSERT_EQ(2u, flowDocument["jobs"].Size());
+
+    registerRunner("r1");
+    const auto firstJob = leaseJob("r1");
+    ASSERT_TRUE(firstJob.has_value()) << flowResult.body;
+
+    const auto heartbeat = client_->post(
+        "/v1/jobs/" + *firstJob + "/heartbeat", "{\"runner_id\":\"r1\"}");
+    ASSERT_TRUE(heartbeat.ok) << heartbeat.error;
+    EXPECT_EQ(200, heartbeat.status) << heartbeat.body;
+
+    const auto completed = client_->post(
+        "/v1/jobs/" + *firstJob + "/complete",
+        "{\"runner_id\":\"r1\",\"success\":true,"
+        "\"result_uri\":\"artifact://result\",\"error\":\"\"}");
+    ASSERT_TRUE(completed.ok) << completed.error;
+    EXPECT_EQ(200, completed.status) << completed.body;
+    EXPECT_TRUE(agent::parseJsonObject(completed.body)["accepted"].GetBool());
+
+    // The dependent becomes claimable only after the root succeeds.
+    const auto secondJob = leaseJob("r1");
+    ASSERT_TRUE(secondJob.has_value());
+    EXPECT_NE(*firstJob, *secondJob);
+
+    const auto secondCompleted = client_->post(
+        "/v1/jobs/" + *secondJob + "/complete",
+        "{\"runner_id\":\"r1\",\"success\":true,"
+        "\"result_uri\":\"artifact://result\",\"error\":\"\"}");
+    ASSERT_TRUE(secondCompleted.ok) << secondCompleted.error;
+    EXPECT_EQ(200, secondCompleted.status) << secondCompleted.body;
+
+    flowResult = client_->get("/v1/flows/" + flowId);
+    ASSERT_TRUE(flowResult.ok) << flowResult.error;
+    flowDocument = agent::parseJsonObject(flowResult.body);
+    EXPECT_STREQ("succeeded", flowDocument["flow"]["status"].GetString());
+
+    const auto eventsResult = client_->get("/v1/flows/" + flowId + "/events");
+    ASSERT_TRUE(eventsResult.ok) << eventsResult.error;
+    EXPECT_EQ(200, eventsResult.status);
+    const auto eventsDocument = agent::parseJsonObject(eventsResult.body);
+    const auto events = eventsDocument.FindMember("events");
+    ASSERT_TRUE(events != eventsDocument.MemberEnd());
+    ASSERT_TRUE(events->value.IsArray());
+    EXPECT_GE(events->value.Size(), 5u);
+
+    bool sawStarted = false;
+    bool sawSucceeded = false;
+    std::uint64_t lastSeq = 0;
+    for (const auto& event : events->value.GetArray()) {
+        const std::string type = event["type"].GetString();
+        if (type == "job.started")
+            sawStarted = true;
+        if (type == "job.succeeded")
+            sawSucceeded = true;
+        lastSeq = event["seq"].GetUint64();
+    }
+    EXPECT_TRUE(sawStarted);
+    EXPECT_TRUE(sawSucceeded);
+
+    const auto afterResult = client_->get(
+        "/v1/flows/" + flowId + "/events?after=" + std::to_string(lastSeq));
+    ASSERT_TRUE(afterResult.ok) << afterResult.error;
+    const auto afterDocument = agent::parseJsonObject(afterResult.body);
+    EXPECT_TRUE(afterDocument["events"].Empty());
+}
+
+TEST_F(HttpTest, StaleRunnerCannotCompleteAReclaimedJob)
+{
+    const std::string flowId = submitFlow();
+    ASSERT_FALSE(flowId.empty());
+    registerRunner("r1");
+
+    const auto jobId = leaseJob("r1");
+    ASSERT_TRUE(jobId.has_value());
+
+    // The controller clock is manual; moving past the lease and ticking is
+    // equivalent to the controller's timer firing.
+    clock_->advance(11000);
+    controller_->scheduler().tick();
+
+    const auto stale = client_->post(
+        "/v1/jobs/" + *jobId + "/complete",
+        "{\"runner_id\":\"r1\",\"success\":true,"
+        "\"result_uri\":\"artifact://stale\",\"error\":\"\"}");
+    ASSERT_TRUE(stale.ok) << stale.error;
+    EXPECT_EQ(409, stale.status) << stale.body;
+}
+
+TEST_F(HttpTest, MalformedRequestsAreRejected)
+{
+    auto result = client_->post("/v1/flows", "{not json");
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_EQ(400, result.status);
+
+    result = client_->post(
+        "/v1/flows",
+        "{\"flow\":{\"name\":\"bad\",\"nodes\":[{\"id\":\"a\",\"agent_id\":\"missing\"}]},"
+        "\"agents\":[]}");
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_EQ(400, result.status);
+
+    result = client_->get("/v1/flows/does-not-exist");
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_EQ(404, result.status);
+
+    result = client_->get("/v1/nope");
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_EQ(404, result.status);
+
+    result = client_->post("/v1/runners/register", "{\"slots\":1}");
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_EQ(400, result.status);
+}
+
+TEST_F(HttpTest, CancelIsIdempotentlyRejectedAfterTheFlowEnds)
+{
+    const std::string flowId = submitFlow();
+    ASSERT_FALSE(flowId.empty());
+
+    auto result = client_->post("/v1/flows/" + flowId + "/cancel", "{}");
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_EQ(200, result.status) << result.body;
+
+    const auto flow = controller_->scheduler().getFlow(flowId);
+    ASSERT_TRUE(flow.has_value());
+    EXPECT_EQ(agent::FlowStatus::Canceled, flow->status);
+
+    result = client_->post("/v1/flows/" + flowId + "/cancel", "{}");
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_EQ(409, result.status) << result.body;
+}
+
+TEST_F(HttpTest, ListsRunnersAndAgents)
+{
+    registerRunner("r1");
+    const std::string flowId = submitFlow();
+    ASSERT_FALSE(flowId.empty());
+
+    auto result = client_->get("/v1/runners");
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_EQ(200, result.status);
+    auto document = agent::parseJsonObject(result.body);
+    ASSERT_TRUE(document.HasMember("runners"));
+    ASSERT_TRUE(document["runners"].IsArray());
+    EXPECT_EQ(1u, document["runners"].Size());
+
+    result = client_->get("/v1/agents");
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_EQ(200, result.status);
+    document = agent::parseJsonObject(result.body);
+    ASSERT_TRUE(document.HasMember("agents"));
+    ASSERT_TRUE(document["agents"].IsArray());
+    EXPECT_EQ(1u, document["agents"].Size());
+}

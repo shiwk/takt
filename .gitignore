@@ -1,0 +1,6 @@
+
+/ninja
+/make
+/.vs*
+/.review
+.DS_Store
