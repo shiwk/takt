@@ -35,6 +35,15 @@ target_include_directories(ordo_agent PUBLIC agent/include)
 target_link_libraries(ordo_agent PUBLIC ordo_rapidjson Threads::Threads)
 target_compile_options(ordo_agent PRIVATE -Wall -Wextra -Wpedantic)
 
+option(ORDO_ENABLE_SQLITE "Build the SQLite state store adapter" OFF)
+if(ORDO_ENABLE_SQLITE)
+    find_package(SQLite3 REQUIRED)
+    add_library(ordo_store_sqlite agent/src/sqlite_store.cpp)
+    target_include_directories(ordo_store_sqlite PUBLIC agent/include)
+    target_link_libraries(ordo_store_sqlite PUBLIC ordo_agent SQLite::SQLite3)
+    target_compile_options(ordo_store_sqlite PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
 add_library(ordo_http
     api/src/http_client.cpp
     api/src/http_server.cpp)
@@ -72,15 +81,24 @@ if(ORDO_BUILD_TESTS)
     set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
     add_subdirectory(3rd_party/gtest EXCLUDE_FROM_ALL)
 
-    add_executable(ordo_tests
+    set(ORDO_TEST_SOURCES
         test/unit/test_contracts.cpp
         test/unit/test_scheduler.cpp
         test/integration/test_http.cpp
         test/integration/test_two_runners.cpp
         test/integration/test_runner_slots.cpp)
+    if(ORDO_ENABLE_SQLITE)
+        list(APPEND ORDO_TEST_SOURCES test/unit/test_sqlite_store.cpp)
+    endif()
+
+    add_executable(ordo_tests ${ORDO_TEST_SOURCES})
     target_link_libraries(ordo_tests
         PRIVATE ordo_agent ordo_http ordo_runner ordo_controller_lib
                 gtest_main)
+    if(ORDO_ENABLE_SQLITE)
+        target_link_libraries(ordo_tests PRIVATE ordo_store_sqlite)
+        target_compile_definitions(ordo_tests PRIVATE ORDO_HAS_SQLITE=1)
+    endif()
     target_compile_options(ordo_tests PRIVATE -Wall -Wextra -Wpedantic)
     add_dependencies(ordo_tests ordo_job_worker)
     target_compile_definitions(ordo_tests PRIVATE

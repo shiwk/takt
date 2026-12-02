@@ -6,8 +6,9 @@ describes what is implemented today.
 The current implementation validates the outer-loop design: a controller
 schedules work, runners execute it, and an HTTP contract keeps the two sides
 decoupled. It deliberately avoids model calls, production credentials and any
-xslplan business logic. The result is a small, testable kernel that later
-releases can extend with real agent runtimes and a durable distributed store.
+xslplan business logic. The result is a small, testable kernel with an
+in-memory store for tests and a single-controller SQLite store for crash
+durability. Real agent runtimes and a distributed store remain later work.
 
 ## Scope
 
@@ -19,13 +20,15 @@ In scope:
 - Stateless runners that poll the controller over loopback HTTP and execute jobs
   through a pluggable `Runtime` interface.
 - A fake runtime so the whole scheduler is exercised hermetically.
+- An in-memory `StateStore` for tests and an optional single-controller SQLite
+  `StateStore` for crash durability (`-DORDO_ENABLE_SQLITE=ON`).
 - A hermetic test suite: contract round-trips, scheduler invariants, HTTP
-  integration and two-runner failover.
+  integration, two-runner failover and SQLite recovery.
 
 Out of scope for the current implementation:
 
 - Real model or CLI harness adapters (Claude Code, Codex, dsh).
-- A durable state store, message queue or artifact store.
+- A distributed state store, message queue or artifact store.
 - Authentication, TLS, multi-host discovery.
 - Windows support.
 
@@ -44,7 +47,7 @@ Out of scope for the current implementation:
                           │  └───────┬────────┘  │
                           │          │           │
                           │  ┌───────▼────────┐  │
-                          │  │  StateStore    │  │  in-memory today
+                          │  │  StateStore    │  │  in-memory or SQLite
                           │  └────────────────┘  │
                           │  ┌────────────────┐  │
                           │  │  HTTP server   │  │
@@ -266,8 +269,9 @@ or environment variables.
 | `HttpTest` | Health, submit/query/lease/heartbeat/complete/events, stale `409`, malformed `400/404`, cancellation, list endpoints |
 | `TwoRunnerTest` | Runtime advertisement in runner registration; global cap across two in-process runners; one runner stops, its lease expires, the other takes over exactly once |
 | `RunnerSlotsTest` | `slots` jobs execute concurrently; the process runtime runs a job in a child process; stopping the runner terminates a running child; child job failures and a missing worker are reported without crashing the runner |
+| `SqliteStoreTest` | Flow/job/event/runner persistence across reopen, conditional lease operations, expired-lease reclaim, idempotency keys and a scheduler running on the SQLite store |
 
-44 hermetic tests across the unit and integration suites.
+44 hermetic tests by default; 49 with `-DORDO_ENABLE_SQLITE=ON`.
 
 ## Distribution readiness
 
@@ -291,15 +295,18 @@ separate machines without changing the contracts:
 - **Clock abstraction.** Scheduler and controller take a `Clock`, so lease and
   backoff tests are deterministic.
 
-The next step for distribution is to add a durable `StateStore` and a
-queue-backed claim path, then run multiple controller replicas behind a shared
-store. The HTTP contract and runner behaviour stay unchanged.
+SQLite is a single-controller durability adapter, not a distributed store. The
+next step for distribution is a shared `StateStore` with multi-controller
+leader isolation or a queue-backed claim path, then multiple controller
+replicas behind that store. The HTTP contract and runner behaviour stay
+unchanged.
 
 ## Limitations and next steps
 
 Known limitations:
 
-- In-memory state only; a controller restart loses all flows and events.
+- SQLite is single-controller; there is no multi-controller leader election or
+  shared-store coordination yet.
 - Loopback-only HTTP, no auth or TLS.
 - One scheduler mutex; fine for a single controller, not for a multi-controller
   deployment.

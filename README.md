@@ -13,12 +13,15 @@ over a versioned HTTP contract.
 
 The current implementation is a working, hermetic prototype:
 
-- A modular-monolith controller (scheduler + in-memory store + HTTP server).
+- A modular-monolith controller (scheduler + in-memory or SQLite store + HTTP
+  server).
 - Contract types: `Flow`, `Job`, `AgentSpec`, `Policy`, `Event`.
 - Stateless runners with lease heartbeats and reclaim, `slots` concurrent jobs,
   each in its own worker process, and a fake runtime.
-- 44 hermetic tests covering contracts, scheduling, HTTP, runner concurrency
-  and two-runner failover.
+- An optional single-controller SQLite `StateStore` adapter for crash-durable
+  flow, job, event and runner state (`-DORDO_ENABLE_SQLITE=ON`).
+- 44 hermetic tests by default; 49 when SQLite is enabled, covering contracts,
+  scheduling, HTTP, runner concurrency, two-runner failover and store recovery.
 
 This repository contains only the new scheduling kernel. The legacy event-bus
 implementation remains in the separate legacy project while xslplan migrates;
@@ -32,12 +35,12 @@ API, scheduler invariants and limitations. See
 ## Layout
 
 ```text
-agent/              contracts, validation, in-memory store, scheduler
+agent/              contracts, validation, in-memory/SQLite stores, scheduler
 api/                HTTP server/client (Boost.Beast)
 controller/         controller process and HTTP routes
 runner/             runner loop, runtime interface, fake and process runtimes,
                     ordo_job_worker (one process per executing job)
-test/unit/          contracts and scheduler tests
+test/unit/          contracts, scheduler and SQLite store tests
 test/integration/   HTTP, runner concurrency and two-runner tests
 scripts/            build.sh, test.sh
 docs/               architecture and design notes
@@ -52,6 +55,9 @@ supported.
 ./scripts/build.sh
 ./scripts/test.sh
 ./scripts/test.sh --output-on-failure
+
+# Optional durable SQLite StateStore (requires sqlite3 development headers)
+./scripts/build.sh -DORDO_ENABLE_SQLITE=ON
 ```
 
 Both scripts default to `/tmp/build`; set `BUILD_DIR` to override.

@@ -1,0 +1,68 @@
+#pragma once
+
+#include "ordo/agent/store.hpp"
+
+#include <mutex>
+#include <string>
+
+struct sqlite3;
+
+namespace ordo::agent {
+
+// Durable StateStore adapter for a single controller.  The scheduler still
+// owns serialization; SQLite supplies crash durability and atomic conditional
+// updates.  It is not a multi-controller leader-election mechanism.
+class SqliteStateStore final : public StateStore {
+public:
+    explicit SqliteStateStore(const std::string& path);
+    ~SqliteStateStore() override;
+
+    SqliteStateStore(const SqliteStateStore&) = delete;
+    SqliteStateStore& operator=(const SqliteStateStore&) = delete;
+
+    bool ok() const { return db_ != nullptr; }
+
+    void createFlow(const Flow& flow) override;
+    std::optional<Flow> getFlow(const std::string& flowId) const override;
+    void updateFlow(const Flow& flow) override;
+    std::optional<Flow> findFlowByIdempotencyKey(const std::string& key) const override;
+    void saveFlowIdempotencyKey(const std::string& key, const std::string& flowId) override;
+
+    void createJob(const Job& job) override;
+    std::optional<Job> getJob(const std::string& jobId) const override;
+    void updateJob(const Job& job) override;
+    std::vector<Job> listJobs() const override;
+    std::vector<Job> listJobs(const std::string& flowId) const override;
+
+    bool tryMarkRunning(const std::string& jobId,
+                        const std::string& runnerId,
+                        Timestamp nowMs,
+                        Timestamp leaseMs) override;
+    bool tryCompleteJob(const std::string& jobId,
+                        const std::string& runnerId,
+                        bool success,
+                        const std::string& resultUri,
+                        const std::string& error,
+                        Timestamp nowMs) override;
+    bool tryHeartbeatJob(const std::string& jobId,
+                         const std::string& runnerId,
+                         Timestamp nowMs,
+                         Timestamp leaseMs) override;
+    bool tryReclaimExpired(const std::string& jobId, Timestamp nowMs) override;
+
+    void appendEvent(const Event& event) override;
+    std::vector<Event> listEvents(const std::string& flowId,
+                                  std::uint64_t afterSeq) const override;
+
+    void upsertRunner(const RunnerInfo& runner) override;
+    std::vector<RunnerInfo> listRunners() const override;
+
+private:
+    bool exec(const std::string& sql);
+    void ensureSchema();
+
+    sqlite3* db_ = nullptr;
+    mutable std::mutex mutex_;
+};
+
+} // namespace ordo::agent
