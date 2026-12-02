@@ -48,8 +48,9 @@ docs/               architecture and design notes
 
 ## Build and test
 
-Use the `xslplan-dev:latest` container; the host macOS toolchain is not
-supported.
+The first version is hermetic and was built and tested on macOS with Homebrew
+Boost. The `xslplan-dev:latest` container path is also supported; the SQLite
+profile additionally requires sqlite3 development headers.
 
 ```bash
 ./scripts/build.sh
