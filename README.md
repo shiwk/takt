@@ -20,8 +20,11 @@ The current implementation is a working, hermetic prototype:
   each in its own worker process, and a fake runtime.
 - An optional single-controller SQLite `StateStore` adapter for crash-durable
   flow, job, event and runner state (`-DTAKT_ENABLE_SQLITE=ON`).
-- 44 hermetic tests by default; 49 when SQLite is enabled, covering contracts,
-  scheduling, HTTP, runner concurrency, two-runner failover and store recovery.
+- An optional Capsule `AgentRuntime` adapter for the runner
+  (`-DTAKT_WITH_CAPSULE=ON -DTAKT_CAPSULE_DIR=/path/to/capsule`).
+- 44 hermetic tests by default; 49 with SQLite, 47 with Capsule, and 52 with
+  both, covering contracts, scheduling, HTTP, runner concurrency, two-runner
+  failover, store recovery and the Capsule bridge.
 
 This repository contains only the new scheduling kernel. The legacy event-bus
 implementation remains in the separate legacy project while xslplan migrates;
@@ -59,9 +62,27 @@ profile additionally requires sqlite3 development headers.
 
 # Optional durable SQLite StateStore (requires sqlite3 development headers)
 ./scripts/build.sh -DTAKT_ENABLE_SQLITE=ON
+
+# Optional Capsule AgentRuntime adapter
+./scripts/build.sh -DTAKT_WITH_CAPSULE=ON \
+  -DTAKT_CAPSULE_DIR=/Users/kk/workspace/dev/capsule
 ```
 
 Both scripts default to `/tmp/build`; set `BUILD_DIR` to override.
+
+## Capsule integration
+
+When `TAKT_WITH_CAPSULE=ON`, `runner/src/capsule_runtime.cpp` provides
+`CapsuleRuntime`, a `takt::runner::Runtime` backed by a
+`capsule::sdk::AgentRuntime`. It maps the whole Takt job to Capsule's
+`AgentTask`, passes the abort callback as the cancellation signal, and stores a
+successful `AgentResult.output_json` in the configured Capsule
+`ArtifactStore` as `jobs/<job-id>/result.json`.
+
+The runner CLI still defaults to `ProcessRuntime`; selecting Capsule from the
+CLI is the next wiring step. Takt's `Job` currently does not carry the full
+`AgentSpec` policy, so the first bridge uses a default Capsule `Budget` (the
+policy propagation gap is tracked separately).
 
 ## Running the demo
 

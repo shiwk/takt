@@ -44,6 +44,17 @@ if(TAKT_ENABLE_SQLITE)
     target_compile_options(takt_store_sqlite PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
+option(TAKT_WITH_CAPSULE "Build the Capsule AgentRuntime adapter" OFF)
+set(TAKT_CAPSULE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../capsule" CACHE PATH
+    "Path to the Capsule repository")
+if(TAKT_WITH_CAPSULE)
+    if(NOT EXISTS "${TAKT_CAPSULE_DIR}/CMakeLists.txt")
+        message(FATAL_ERROR "TAKT_CAPSULE_DIR does not contain Capsule: ${TAKT_CAPSULE_DIR}")
+    endif()
+    set(CAPSULE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    add_subdirectory("${TAKT_CAPSULE_DIR}" "${CMAKE_BINARY_DIR}/capsule")
+endif()
+
 add_library(takt_http
     api/src/http_client.cpp
     api/src/http_server.cpp)
@@ -51,12 +62,20 @@ target_include_directories(takt_http PUBLIC api/include)
 target_link_libraries(takt_http PUBLIC Boost::headers Threads::Threads)
 target_compile_options(takt_http PRIVATE -Wall -Wextra -Wpedantic)
 
-add_library(takt_runner
+set(TAKT_RUNNER_SOURCES
     runner/src/fake_runtime.cpp
     runner/src/process_runtime.cpp
     runner/src/runner.cpp)
+if(TAKT_WITH_CAPSULE)
+    list(APPEND TAKT_RUNNER_SOURCES runner/src/capsule_runtime.cpp)
+endif()
+
+add_library(takt_runner ${TAKT_RUNNER_SOURCES})
 target_include_directories(takt_runner PUBLIC runner/include)
 target_link_libraries(takt_runner PUBLIC takt_agent takt_http)
+if(TAKT_WITH_CAPSULE)
+    target_link_libraries(takt_runner PUBLIC capsule)
+endif()
 target_compile_options(takt_runner PRIVATE -Wall -Wextra -Wpedantic)
 
 add_library(takt_controller_lib controller/src/controller.cpp)
@@ -90,6 +109,9 @@ if(TAKT_BUILD_TESTS)
     if(TAKT_ENABLE_SQLITE)
         list(APPEND TAKT_TEST_SOURCES test/unit/test_sqlite_store.cpp)
     endif()
+    if(TAKT_WITH_CAPSULE)
+        list(APPEND TAKT_TEST_SOURCES test/unit/test_capsule_runtime.cpp)
+    endif()
 
     add_executable(takt_tests ${TAKT_TEST_SOURCES})
     target_link_libraries(takt_tests
@@ -98,6 +120,10 @@ if(TAKT_BUILD_TESTS)
     if(TAKT_ENABLE_SQLITE)
         target_link_libraries(takt_tests PRIVATE takt_store_sqlite)
         target_compile_definitions(takt_tests PRIVATE TAKT_HAS_SQLITE=1)
+    endif()
+    if(TAKT_WITH_CAPSULE)
+        target_link_libraries(takt_tests PRIVATE capsule)
+        target_compile_definitions(takt_tests PRIVATE TAKT_HAS_CAPSULE=1)
     endif()
     target_compile_options(takt_tests PRIVATE -Wall -Wextra -Wpedantic)
     add_dependencies(takt_tests takt_job_worker)
