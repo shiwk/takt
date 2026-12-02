@@ -1,4 +1,4 @@
-# Ordo architecture
+# Takt architecture
 
 For the target layered design, see [DESIGN.md](DESIGN.md). This document
 describes what is implemented today.
@@ -21,7 +21,7 @@ In scope:
   through a pluggable `Runtime` interface.
 - A fake runtime so the whole scheduler is exercised hermetically.
 - An in-memory `StateStore` for tests and an optional single-controller SQLite
-  `StateStore` for crash durability (`-DORDO_ENABLE_SQLITE=ON`).
+  `StateStore` for crash durability (`-DTAKT_ENABLE_SQLITE=ON`).
 - A hermetic test suite: contract round-trips, scheduler invariants, HTTP
   integration, two-runner failover and SQLite recovery.
 
@@ -122,7 +122,7 @@ Events follow a CloudEvents-like envelope and are appended to a per-flow log:
   "specversion": "1.0",
   "seq": 7,
   "id": "evt_...",
-  "source": "ordo/controller",
+  "source": "takt/controller",
   "type": "job.succeeded",
   "subject": "jobs/job_...",
   "time_ms": 1700000000000,
@@ -226,14 +226,14 @@ running-job count matches real executing work. Each job runs on its own worker
 thread; with `ProcessRuntime`, each thread also gets its own OS process, so a
 crash or hang cannot take down the runner or a sibling job.
 
-`ProcessRuntime` spawns the `ordo_job_worker` executable with a job file and
+`ProcessRuntime` spawns the `takt_job_worker` executable with a job file and
 a result file, then waits for the child. The worker publishes the result
 atomically by renaming a temporary file. The child inherits only `PATH`, `HOME`,
 `TMPDIR`, `LANG` and `LC_ALL`, so application credentials are not passed
 through by default. On abort (runner stopping or lease lost), the runner sends
 `SIGTERM`, waits `terminateGraceMs`, then sends `SIGKILL`.
 
-`ordo_runner_app` uses `ProcessRuntime` by default and resolves the worker
+`takt_runner_app` uses `ProcessRuntime` by default and resolves the worker
 next to its own binary; `--worker <path>` overrides it. In-process runtimes such
 as `FakeRuntime` remain available for fast tests.
 
@@ -254,7 +254,7 @@ The supported toolchain is the `xslplan-dev:latest` container (GCC 11, CMake
 ./scripts/test.sh --output-on-failure
 
 # run a subset
-/tmp/build/ordo_tests --gtest_filter=SchedulerTest.*
+/tmp/build/takt_tests --gtest_filter=SchedulerTest.*
 ```
 
 The hermetic suite does not use the network outside `127.0.0.1`, credentials
@@ -271,7 +271,7 @@ or environment variables.
 | `RunnerSlotsTest` | `slots` jobs execute concurrently; the process runtime runs a job in a child process; stopping the runner terminates a running child; child job failures and a missing worker are reported without crashing the runner |
 | `SqliteStoreTest` | Flow/job/event/runner persistence across reopen, conditional lease operations, expired-lease reclaim, idempotency keys and a scheduler running on the SQLite store |
 
-44 hermetic tests by default; 49 with `-DORDO_ENABLE_SQLITE=ON`.
+44 hermetic tests by default; 49 with `-DTAKT_ENABLE_SQLITE=ON`.
 
 ## Distribution readiness
 

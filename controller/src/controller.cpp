@@ -1,4 +1,4 @@
-#include "ordo/controller/controller.hpp"
+#include "takt/controller/controller.hpp"
 
 #include <rapidjson/document.h>
 #include <rapidjson/stringbuffer.h>
@@ -12,9 +12,9 @@
 #include <utility>
 #include <vector>
 
-#include "ordo/agent/json.hpp"
+#include "takt/agent/json.hpp"
 
-namespace ordo::controller {
+namespace takt::controller {
 namespace {
 
 using agent::Job;
@@ -383,4 +383,4 @@ http::Response Controller::handle(const http::Request& request)
     }
 }
 
-} // namespace ordo::controller
+} // namespace takt::controller

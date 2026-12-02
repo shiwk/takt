@@ -8,7 +8,7 @@ JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
 
 cmake -S "$ROOT" -B "$BUILD_DIR" \
     -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
-    -DORDO_BUILD_TESTS=ON \
+    -DTAKT_BUILD_TESTS=ON \
     "$@"
 
 cmake --build "$BUILD_DIR" --parallel "$JOBS"

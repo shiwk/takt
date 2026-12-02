@@ -1,7 +1,7 @@
 #include <gtest/gtest.h>
 
-#include "ordo/agent/scheduler.hpp"
-#include "ordo/agent/sqlite_store.hpp"
+#include "takt/agent/scheduler.hpp"
+#include "takt/agent/sqlite_store.hpp"
 
 #include <unistd.h>
 
@@ -9,14 +9,14 @@
 #include <memory>
 #include <string>
 
-namespace ordo::agent {
+namespace takt::agent {
 namespace {
 
 class SqliteStoreTest : public ::testing::Test {
 protected:
     void SetUp() override
     {
-        path_ = "/tmp/ordo_sqlite_store_ut_"
+        path_ = "/tmp/takt_sqlite_store_ut_"
                 + std::to_string(static_cast<long long>(getpid())) + ".sqlite";
         std::remove(path_.c_str());
         std::remove((path_ + "-wal").c_str());
@@ -195,4 +195,4 @@ TEST_F(SqliteStoreTest, SchedulerCanUseSqliteStore)
 }
 
 } // namespace
-} // namespace ordo::agent
+} // namespace takt::agent

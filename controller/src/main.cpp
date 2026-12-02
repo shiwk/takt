@@ -1,4 +1,4 @@
-#include "ordo/controller/controller.hpp"
+#include "takt/controller/controller.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -45,7 +45,7 @@ void parseCap(const std::string& value,
 void printUsage()
 {
     std::cout
-        << "usage: ordo_controller [options]\n"
+        << "usage: takt_controller [options]\n"
         << "  --port <n>                 bind port (0 chooses a free port)\n"
         << "  --max-concurrency <n>      global running job cap (0 = unlimited)\n"
         << "  --lease-seconds <n>        job lease duration\n"
@@ -60,7 +60,7 @@ void printUsage()
 
 int main(int argc, char** argv)
 {
-    ordo::controller::Controller::Config config;
+    takt::controller::Controller::Config config;
 
     try {
         for (int i = 1; i < argc; ++i) {
@@ -108,9 +108,9 @@ int main(int argc, char** argv)
     std::signal(SIGTERM, handleSignal);
 
     try {
-        ordo::controller::Controller controller(config);
+        takt::controller::Controller controller(config);
         controller.start();
-        std::cout << "ordo controller listening on 127.0.0.1:" << controller.port()
+        std::cout << "takt controller listening on 127.0.0.1:" << controller.port()
                   << std::endl;
 
         while (!g_stop.load())

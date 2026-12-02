@@ -1,4 +1,4 @@
-#include "ordo/agent/json.hpp"
+#include "takt/agent/json.hpp"
 
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
@@ -8,7 +8,7 @@
 #include <string>
 #include <utility>
 
-namespace ordo::agent {
+namespace takt::agent {
 namespace {
 
 using Allocator = rapidjson::Document::AllocatorType;
@@ -558,4 +558,4 @@ bool jsonBool(const rapidjson::Value& object, const char* key, bool fallback)
     return readBool(object, key, fallback);
 }
 
-} // namespace ordo::agent
+} // namespace takt::agent

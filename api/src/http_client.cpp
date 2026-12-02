@@ -1,4 +1,4 @@
-#include "ordo/http/http.hpp"
+#include "takt/http/http.hpp"
 
 #include <boost/asio/connect.hpp>
 #include <boost/asio/io_context.hpp>
@@ -9,7 +9,7 @@
 #include <chrono>
 #include <utility>
 
-namespace ordo::http {
+namespace takt::http {
 namespace {
 
 namespace asio = boost::asio;
@@ -79,7 +79,7 @@ HttpClient::Result HttpClient::request(const std::string& method,
         bhttp::request<bhttp::string_body> request{methodVerb(method), target, 11};
         request.set(bhttp::field::host,
                     impl_->host_ + ":" + std::to_string(impl_->port_));
-        request.set(bhttp::field::user_agent, "ordo/0.1");
+        request.set(bhttp::field::user_agent, "takt/0.1");
         request.set(bhttp::field::content_type, "application/json");
         request.keep_alive(false);
         request.body() = body;
@@ -104,4 +104,4 @@ HttpClient::Result HttpClient::request(const std::string& method,
     }
 }
 
-} // namespace ordo::http
+} // namespace takt::http

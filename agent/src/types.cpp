@@ -1,11 +1,11 @@
-#include "ordo/agent/types.hpp"
+#include "takt/agent/types.hpp"
 
 #include <atomic>
 #include <iomanip>
 #include <random>
 #include <sstream>
 
-namespace ordo::agent {
+namespace takt::agent {
 namespace {
 
 std::atomic<std::uint64_t> g_counter{0};
@@ -25,4 +25,4 @@ std::string newId(const std::string& prefix)
     return out.str();
 }
 
-} // namespace ordo::agent
+} // namespace takt::agent

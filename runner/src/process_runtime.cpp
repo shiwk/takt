@@ -1,4 +1,4 @@
-#include "ordo/runner/process_runtime.hpp"
+#include "takt/runner/process_runtime.hpp"
 
 #include <rapidjson/document.h>
 
@@ -22,9 +22,9 @@
 #include <utility>
 #include <vector>
 
-#include "ordo/agent/json.hpp"
+#include "takt/agent/json.hpp"
 
-namespace ordo::runner {
+namespace takt::runner {
 namespace {
 
 class TempDir {
@@ -36,7 +36,7 @@ public:
         while (base.size() > 1 && base.back() == '/')
             base.pop_back();
 
-        std::string pattern = base + "/ordo-job-XXXXXX";
+        std::string pattern = base + "/takt-job-XXXXXX";
         std::vector<char> buffer(pattern.begin(), pattern.end());
         buffer.push_back('\0');
         if (char* created = mkdtemp(buffer.data()))
@@ -254,11 +254,11 @@ std::string defaultJobWorkerPath()
     char buffer[4096];
     const ssize_t length = readlink("/proc/self/exe", buffer, sizeof(buffer) - 1);
     if (length <= 0)
-        return "ordo_job_worker";
+        return "takt_job_worker";
 
     buffer[length] = '\0';
     const std::filesystem::path executable(buffer);
-    return (executable.parent_path() / "ordo_job_worker").string();
+    return (executable.parent_path() / "takt_job_worker").string();
 }
 
-} // namespace ordo::runner
+} // namespace takt::runner

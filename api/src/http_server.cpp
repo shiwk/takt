@@ -1,4 +1,4 @@
-#include "ordo/http/http.hpp"
+#include "takt/http/http.hpp"
 
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
@@ -12,7 +12,7 @@
 #include <thread>
 #include <utility>
 
-namespace ordo::http {
+namespace takt::http {
 namespace {
 
 namespace asio = boost::asio;
@@ -147,7 +147,7 @@ private:
 
         bhttp::response<bhttp::string_body> response{
             static_cast<bhttp::status>(outgoing.status), request.version()};
-        response.set(bhttp::field::server, "ordo/0.1");
+        response.set(bhttp::field::server, "takt/0.1");
         response.set(bhttp::field::content_type, outgoing.contentType);
         response.keep_alive(false);
         response.body() = outgoing.body;
@@ -193,4 +193,4 @@ std::uint16_t HttpServer::port() const
     return impl_->port();
 }
 
-} // namespace ordo::http
+} // namespace takt::http

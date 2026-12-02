@@ -3,9 +3,9 @@
 #include <cstdint>
 #include <string>
 
-#include "ordo/agent/types.hpp"
+#include "takt/agent/types.hpp"
 
-namespace ordo::agent {
+namespace takt::agent {
 
 // CloudEvents-shaped envelope. `seq` is assigned by the store and is the
 // cursor for GET /v1/flows/{id}/events?after=N, which lets a client resume a
@@ -26,4 +26,4 @@ struct Event {
     std::string dataJson = "{}";
 };
 
-} // namespace ordo::agent
+} // namespace takt::agent

@@ -6,14 +6,14 @@
 #include <string>
 #include <vector>
 
-#include "ordo/agent/agent_spec.hpp"
-#include "ordo/agent/event.hpp"
-#include "ordo/agent/flow.hpp"
-#include "ordo/agent/job.hpp"
-#include "ordo/agent/policy.hpp"
-#include "ordo/agent/store.hpp"
+#include "takt/agent/agent_spec.hpp"
+#include "takt/agent/event.hpp"
+#include "takt/agent/flow.hpp"
+#include "takt/agent/job.hpp"
+#include "takt/agent/policy.hpp"
+#include "takt/agent/store.hpp"
 
-namespace ordo::agent {
+namespace takt::agent {
 
 class JsonError final : public std::runtime_error {
 public:
@@ -58,4 +58,4 @@ std::int64_t jsonInt64(const rapidjson::Value& object,
                        std::int64_t fallback = 0);
 bool jsonBool(const rapidjson::Value& object, const char* key, bool fallback = false);
 
-} // namespace ordo::agent
+} // namespace takt::agent

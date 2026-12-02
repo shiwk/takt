@@ -3,9 +3,9 @@
 #include <string>
 #include <vector>
 
-#include "ordo/runner/runner.hpp"
+#include "takt/runner/runner.hpp"
 
-namespace ordo::runner {
+namespace takt::runner {
 
 struct ProcessRuntimeConfig {
     // Absolute path to the worker executable.
@@ -31,8 +31,8 @@ private:
     ProcessRuntimeConfig config_;
 };
 
-// Resolves <directory of the current executable>/ordo_job_worker. Falls
+// Resolves <directory of the current executable>/takt_job_worker. Falls
 // back to the bare name when /proc/self/exe is unavailable.
 std::string defaultJobWorkerPath();
 
-} // namespace ordo::runner
+} // namespace takt::runner

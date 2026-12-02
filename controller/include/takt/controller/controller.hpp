@@ -7,12 +7,12 @@
 #include <string>
 #include <thread>
 
-#include "ordo/agent/agent_spec.hpp"
-#include "ordo/agent/scheduler.hpp"
-#include "ordo/agent/store.hpp"
-#include "ordo/http/http.hpp"
+#include "takt/agent/agent_spec.hpp"
+#include "takt/agent/scheduler.hpp"
+#include "takt/agent/store.hpp"
+#include "takt/http/http.hpp"
 
-namespace ordo::controller {
+namespace takt::controller {
 
 class Controller {
 public:
@@ -60,4 +60,4 @@ private:
     std::atomic<bool> running_{false};
 };
 
-} // namespace ordo::controller
+} // namespace takt::controller

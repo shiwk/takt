@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <string>
 
-namespace ordo::agent {
+namespace takt::agent {
 
 // Milliseconds since the Unix epoch. All persisted timestamps use this unit so
 // the in-memory store and a future SQL store can share the same schema.
@@ -53,4 +53,4 @@ private:
 // only see an opaque string, so the wire format does not change.
 std::string newId(const std::string& prefix);
 
-} // namespace ordo::agent
+} // namespace takt::agent

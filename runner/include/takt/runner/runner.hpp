@@ -9,10 +9,10 @@
 #include <string>
 #include <thread>
 
-#include "ordo/agent/job.hpp"
-#include "ordo/http/http.hpp"
+#include "takt/agent/job.hpp"
+#include "takt/http/http.hpp"
 
-namespace ordo::runner {
+namespace takt::runner {
 
 struct RuntimeResult {
     bool success = false;
@@ -109,4 +109,4 @@ private:
     int active_ = 0;
 };
 
-} // namespace ordo::runner
+} // namespace takt::runner

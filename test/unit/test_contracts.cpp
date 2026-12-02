@@ -3,11 +3,11 @@
 #include <string>
 #include <vector>
 
-#include "ordo/agent/json.hpp"
+#include "takt/agent/json.hpp"
 
 namespace {
 
-using namespace ordo::agent;
+using namespace takt::agent;
 
 AgentSpec makeAgent(const std::string& id,
                     const std::string& runtime = "fake",
@@ -158,7 +158,7 @@ TEST(ContractsTest, EventRoundTrip)
     Event event;
     event.seq = 42;
     event.id = "evt_1";
-    event.source = "ordo/controller";
+    event.source = "takt/controller";
     event.type = "job.succeeded";
     event.subject = "jobs/job_1";
     event.timeMs = 1234;

@@ -1,4 +1,4 @@
-# Ordo design: layered event-driven architecture
+# Takt design: layered event-driven architecture
 
 Status: draft for review. This document describes the target architecture.
 [ARCHITECTURE.md](ARCHITECTURE.md) describes what is implemented today. Nothing
@@ -6,12 +6,12 @@ here is implemented yet unless explicitly marked.
 
 ## 1. Summary
 
-Ordo is an **agent scheduling control plane**, not a message broker. The
+Takt is an **agent scheduling control plane**, not a message broker. The
 target architecture separates three concerns:
 
 1. **Transport** moves events and commands. It is replaceable: an in-process
    dispatcher in the local profile, HTTP for runners, and optionally NATS or
-   Kafka for event fan-out. Ordo does not implement a broker.
+   Kafka for event fan-out. Takt does not implement a broker.
 2. **Control plane** is the single authority for flow/job state, leases,
    quotas, retries and cancellation. It publishes facts; it does not run agents.
 3. **Agent protocol** describes work to a harness (Claude Code, Codex, dsh) and
@@ -488,7 +488,7 @@ outbox are proven on a single controller.
 ### 8.1 Interface
 
 ```cpp
-namespace ordo::transport {
+namespace takt::transport {
 
 struct EventEnvelope {
     std::string id;          // stable id, used for deduplication
@@ -519,7 +519,7 @@ public:
     virtual Result send(const Command& command) = 0;
 };
 
-} // namespace ordo::transport
+} // namespace takt::transport
 ```
 
 `Subscription` is an RAII handle with a durable cursor. `publish` must not block
@@ -557,12 +557,12 @@ Kafka is the alternative when replay, audit retention or throughput dominate.
 Subject scheme:
 
 ```text
-ordo.events.flow.<flow_id>.<type>
-ordo.events.job.<job_id>.<type>
-ordo.events.runner.<runner_id>.<type>
-ordo.events.system.<type>
-ordo.commands.flow.<flow_id>
-ordo.commands.job.<job_id>
+takt.events.flow.<flow_id>.<type>
+takt.events.job.<job_id>.<type>
+takt.events.runner.<runner_id>.<type>
+takt.events.system.<type>
+takt.commands.flow.<flow_id>
+takt.commands.job.<job_id>
 ```
 
 The canonical subject is chosen by aggregate. Event headers carry `flow_id`,
@@ -835,7 +835,7 @@ legacy dreamgranada project, which xslplan still uses, and is frozen there:
 
 - no new features;
 - correctness and security fixes only;
-- new Ordo modules never include its headers.
+- new Takt modules never include its headers.
 
 What carries forward is the **semantic model**, not the code: roles declare
 interest, publishers do not know subscribers, events are facts. That model is
@@ -854,7 +854,7 @@ Deletion criteria in the legacy project:
 
 Before deleting it, inventory the legacy tree. Extract a generic utility only if
 it is actually used and tested; do not port business abstractions such as
-`OfficeCenter` or role masks into Ordo.
+`OfficeCenter` or role masks into Takt.
 
 This repository started clean: it contains only the new modules and does not
 carry the legacy tree. The old project remains available to xslplan until the
@@ -941,9 +941,9 @@ migration completes.
 
 | Current area | Target change |
 | --- | --- |
-| `agent/include/ordo/agent/event.hpp` | Add `schema_version`, `stream_seq`; keep per-flow `seq` |
-| `agent/include/ordo/agent/job.hpp` | Add `lease_epoch`, `deadline_at_ms`, `waiting_for` |
-| `agent/include/ordo/agent/store.hpp` | Add transaction/outbox API; add `SqliteStore` |
+| `agent/include/takt/agent/event.hpp` | Add `schema_version`, `stream_seq`; keep per-flow `seq` |
+| `agent/include/takt/agent/job.hpp` | Add `lease_epoch`, `deadline_at_ms`, `waiting_for` |
+| `agent/include/takt/agent/store.hpp` | Add transaction/outbox API; add `SqliteStore` |
 | `agent/src/scheduler.cpp` | Fencing checks; deadline and budget enforcement; event-wait promotion |
 | `api/` | Keep HTTP; add transport interfaces for events |
 | `controller/` | Add outbox publisher and in-process dispatcher |

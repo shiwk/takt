@@ -1,4 +1,4 @@
-#include "ordo/runner/runner.hpp"
+#include "takt/runner/runner.hpp"
 
 #include <rapidjson/document.h>
 #include <rapidjson/stringbuffer.h>
@@ -12,10 +12,10 @@
 #include <utility>
 #include <vector>
 
-#include "ordo/agent/json.hpp"
-#include "ordo/agent/types.hpp"
+#include "takt/agent/json.hpp"
+#include "takt/agent/types.hpp"
 
-namespace ordo::runner {
+namespace takt::runner {
 namespace {
 
 std::string quote(const std::string& value)
@@ -265,4 +265,4 @@ void Runner::sleepInterruptible(int ms) const
     }
 }
 
-} // namespace ordo::runner
+} // namespace takt::runner

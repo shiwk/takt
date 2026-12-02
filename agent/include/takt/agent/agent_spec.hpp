@@ -6,9 +6,9 @@
 #include <string>
 #include <vector>
 
-#include "ordo/agent/policy.hpp"
+#include "takt/agent/policy.hpp"
 
-namespace ordo::agent {
+namespace takt::agent {
 
 // An agent is a configuration, not a process. The same AgentSpec can be
 // executed by any runner that advertises a matching runtime; the controller
@@ -32,4 +32,4 @@ private:
     std::map<std::string, AgentSpec> specs_;
 };
 
-} // namespace ordo::agent
+} // namespace takt::agent

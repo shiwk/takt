@@ -1,13 +1,13 @@
 #pragma once
 
-#include "ordo/agent/store.hpp"
+#include "takt/agent/store.hpp"
 
 #include <mutex>
 #include <string>
 
 struct sqlite3;
 
-namespace ordo::agent {
+namespace takt::agent {
 
 // Durable StateStore adapter for a single controller.  The scheduler still
 // owns serialization; SQLite supplies crash durability and atomic conditional
@@ -65,4 +65,4 @@ private:
     mutable std::mutex mutex_;
 };
 
-} // namespace ordo::agent
+} // namespace takt::agent

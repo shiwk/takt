@@ -1,5 +1,5 @@
-#include "ordo/runner/process_runtime.hpp"
-#include "ordo/runner/runner.hpp"
+#include "takt/runner/process_runtime.hpp"
+#include "takt/runner/runner.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -35,7 +35,7 @@ int parseInt(const std::string& value, const std::string& name)
 void printUsage()
 {
     std::cout
-        << "usage: ordo_runner [options]\n"
+        << "usage: takt_runner [options]\n"
         << "  --controller-host <host>   controller host (default 127.0.0.1)\n"
         << "  --controller-port <n>      controller port (required)\n"
         << "  --id <id>                  runner id (default generated)\n"
@@ -44,14 +44,14 @@ void printUsage()
         << "  --poll-ms <n>              idle poll interval\n"
         << "  --runtime <name>           advertised runtime name (default fake)\n"
         << "  --worker <path>            job worker executable (default next to\n"
-        << "                             this binary as ordo_job_worker)\n";
+        << "                             this binary as takt_job_worker)\n";
 }
 
 } // namespace
 
 int main(int argc, char** argv)
 {
-    ordo::runner::Runner::Config config;
+    takt::runner::Runner::Config config;
     std::string workerPath;
 
     try {
@@ -105,14 +105,14 @@ int main(int argc, char** argv)
     std::signal(SIGTERM, handleSignal);
 
     try {
-        ordo::runner::ProcessRuntimeConfig runtimeConfig;
+        takt::runner::ProcessRuntimeConfig runtimeConfig;
         runtimeConfig.executable = workerPath.empty()
-            ? ordo::runner::defaultJobWorkerPath()
+            ? takt::runner::defaultJobWorkerPath()
             : workerPath;
-        auto runtime = std::make_shared<ordo::runner::ProcessRuntime>(runtimeConfig);
-        ordo::runner::Runner runner(config, runtime);
+        auto runtime = std::make_shared<takt::runner::ProcessRuntime>(runtimeConfig);
+        takt::runner::Runner runner(config, runtime);
         runner.start();
-        std::cout << "ordo runner " << runner.id() << " polling "
+        std::cout << "takt runner " << runner.id() << " polling "
                   << config.host << ':' << config.port << std::endl;
 
         while (!g_stop.load())

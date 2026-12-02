@@ -6,11 +6,11 @@
 #include <utility>
 #include <vector>
 
-#include "ordo/agent/scheduler.hpp"
+#include "takt/agent/scheduler.hpp"
 
 namespace {
 
-using namespace ordo::agent;
+using namespace takt::agent;
 
 AgentSpec makeAgent(const std::string& id,
                     const std::string& runtime = "fake",

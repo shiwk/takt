@@ -14,8 +14,8 @@
 #include <iterator>
 #include <string>
 
-#include "ordo/agent/json.hpp"
-#include "ordo/runner/runner.hpp"
+#include "takt/agent/json.hpp"
+#include "takt/runner/runner.hpp"
 
 namespace {
 
@@ -65,15 +65,15 @@ int main(int argc, char** argv)
     if (text.empty())
         return 3;
 
-    ordo::agent::Job job;
+    takt::agent::Job job;
     try {
-        job = ordo::agent::jobFromJson(ordo::agent::parseJsonObject(text));
+        job = takt::agent::jobFromJson(takt::agent::parseJsonObject(text));
     } catch (const std::exception&) {
         return 3;
     }
 
-    ordo::runner::FakeRuntime runtime;
-    const ordo::runner::RuntimeResult result =
+    takt::runner::FakeRuntime runtime;
+    const takt::runner::RuntimeResult result =
         runtime.run(job, [] { return false; });
 
     const std::string temporary = resultFile + ".tmp";

@@ -8,14 +8,14 @@
 #include <string>
 #include <vector>
 
-#include "ordo/agent/agent_spec.hpp"
-#include "ordo/agent/event.hpp"
-#include "ordo/agent/flow.hpp"
-#include "ordo/agent/job.hpp"
-#include "ordo/agent/store.hpp"
-#include "ordo/agent/types.hpp"
+#include "takt/agent/agent_spec.hpp"
+#include "takt/agent/event.hpp"
+#include "takt/agent/flow.hpp"
+#include "takt/agent/job.hpp"
+#include "takt/agent/store.hpp"
+#include "takt/agent/types.hpp"
 
-namespace ordo::agent {
+namespace takt::agent {
 
 struct SchedulerConfig {
     // Zero means unlimited. The default is intentionally small: a controller
@@ -103,4 +103,4 @@ private:
     mutable std::mutex mutex_;
 };
 
-} // namespace ordo::agent
+} // namespace takt::agent

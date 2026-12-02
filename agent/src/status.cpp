@@ -1,6 +1,6 @@
-#include "ordo/agent/status.hpp"
+#include "takt/agent/status.hpp"
 
-namespace ordo::agent {
+namespace takt::agent {
 
 const char* jobStatusName(JobStatus status)
 {
@@ -82,4 +82,4 @@ bool isTerminal(FlowStatus status)
         || status == FlowStatus::Canceled;
 }
 
-} // namespace ordo::agent
+} // namespace takt::agent

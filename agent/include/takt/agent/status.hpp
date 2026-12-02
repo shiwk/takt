@@ -3,7 +3,7 @@
 #include <optional>
 #include <string>
 
-namespace ordo::agent {
+namespace takt::agent {
 
 enum class JobStatus {
     Blocked,
@@ -31,4 +31,4 @@ std::optional<FlowStatus> flowStatusFromName(const std::string& name);
 bool isTerminal(JobStatus status);
 bool isTerminal(FlowStatus status);
 
-} // namespace ordo::agent
+} // namespace takt::agent

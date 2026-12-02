@@ -7,19 +7,19 @@
 #include <thread>
 #include <vector>
 
-#include "ordo/agent/json.hpp"
-#include "ordo/controller/controller.hpp"
-#include "ordo/http/http.hpp"
-#include "ordo/runner/process_runtime.hpp"
-#include "ordo/runner/runner.hpp"
+#include "takt/agent/json.hpp"
+#include "takt/controller/controller.hpp"
+#include "takt/http/http.hpp"
+#include "takt/runner/process_runtime.hpp"
+#include "takt/runner/runner.hpp"
 
-#ifndef ORDO_JOB_WORKER_PATH
-#define ORDO_JOB_WORKER_PATH "ordo_job_worker"
+#ifndef TAKT_JOB_WORKER_PATH
+#define TAKT_JOB_WORKER_PATH "takt_job_worker"
 #endif
 
 namespace {
 
-using namespace ordo;
+using namespace takt;
 
 agent::AgentSpec workerAgent()
 {
@@ -184,7 +184,7 @@ TEST_F(RunnerSlotsTest, RunsSlotsJobsConcurrently)
 
 TEST_F(RunnerSlotsTest, ProcessRuntimeExecutesAJobInAChildProcess)
 {
-    startProcessRunner(1, ORDO_JOB_WORKER_PATH);
+    startProcessRunner(1, TAKT_JOB_WORKER_PATH);
 
     agent::FlowSpec spec;
     spec.name = "process-ok";
@@ -204,7 +204,7 @@ TEST_F(RunnerSlotsTest, ProcessRuntimeExecutesAJobInAChildProcess)
 
 TEST_F(RunnerSlotsTest, ProcessRuntimeReportsAChildJobFailure)
 {
-    startProcessRunner(1, ORDO_JOB_WORKER_PATH);
+    startProcessRunner(1, TAKT_JOB_WORKER_PATH);
 
     agent::FlowSpec spec;
     spec.name = "process-fail";
@@ -223,7 +223,7 @@ TEST_F(RunnerSlotsTest, ProcessRuntimeReportsAChildJobFailure)
 
 TEST_F(RunnerSlotsTest, StopTerminatesARunningWorkerProcess)
 {
-    startProcessRunner(1, ORDO_JOB_WORKER_PATH);
+    startProcessRunner(1, TAKT_JOB_WORKER_PATH);
 
     agent::FlowSpec spec;
     spec.name = "process-stop";
@@ -243,7 +243,7 @@ TEST_F(RunnerSlotsTest, StopTerminatesARunningWorkerProcess)
 
 TEST_F(RunnerSlotsTest, MissingWorkerIsReportedWithoutCrashingTheRunner)
 {
-    startProcessRunner(1, "/nonexistent/ordo_job_worker");
+    startProcessRunner(1, "/nonexistent/takt_job_worker");
 
     agent::FlowSpec spec;
     spec.name = "missing-worker";

@@ -1,8 +1,8 @@
-#include "ordo/agent/agent_spec.hpp"
+#include "takt/agent/agent_spec.hpp"
 
 #include <stdexcept>
 
-namespace ordo::agent {
+namespace takt::agent {
 
 void AgentRegistry::add(const AgentSpec& spec)
 {
@@ -32,4 +32,4 @@ std::vector<AgentSpec> AgentRegistry::list() const
     return result;
 }
 
-} // namespace ordo::agent
+} // namespace takt::agent

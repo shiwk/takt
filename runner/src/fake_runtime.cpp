@@ -1,11 +1,11 @@
-#include "ordo/runner/runner.hpp"
+#include "takt/runner/runner.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <string>
 #include <thread>
 
-namespace ordo::runner {
+namespace takt::runner {
 namespace {
 
 bool sleepUnlessAborted(int totalMs, const Runtime::AbortFn& aborted)
@@ -123,4 +123,4 @@ RuntimeResult FakeRuntime::run(const agent::Job& job, const AbortFn& aborted)
     return {true, "artifact://" + job.flowId + "/" + job.id + "/result", {}};
 }
 
-} // namespace ordo::runner
+} // namespace takt::runner

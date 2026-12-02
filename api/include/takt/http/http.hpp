@@ -6,7 +6,7 @@
 #include <memory>
 #include <string>
 
-namespace ordo::http {
+namespace takt::http {
 
 struct Request {
     std::string method;
@@ -68,4 +68,4 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-} // namespace ordo::http
+} // namespace takt::http

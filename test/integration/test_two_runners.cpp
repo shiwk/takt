@@ -10,14 +10,14 @@
 #include <thread>
 #include <vector>
 
-#include "ordo/agent/json.hpp"
-#include "ordo/controller/controller.hpp"
-#include "ordo/http/http.hpp"
-#include "ordo/runner/runner.hpp"
+#include "takt/agent/json.hpp"
+#include "takt/controller/controller.hpp"
+#include "takt/http/http.hpp"
+#include "takt/runner/runner.hpp"
 
 namespace {
 
-using namespace ordo;
+using namespace takt;
 
 agent::AgentSpec workerAgent()
 {

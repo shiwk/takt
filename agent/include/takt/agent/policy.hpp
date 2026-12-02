@@ -3,7 +3,7 @@
 #include <string>
 #include <vector>
 
-namespace ordo::agent {
+namespace takt::agent {
 
 // A policy is advisory to the runtime adapter and enforced by the runner
 // sandbox. The scheduler stores it with the job so a retry cannot silently
@@ -18,4 +18,4 @@ struct Policy {
     int maxDepth = 0;
 };
 
-} // namespace ordo::agent
+} // namespace takt::agent

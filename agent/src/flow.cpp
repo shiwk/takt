@@ -1,11 +1,11 @@
-#include "ordo/agent/flow.hpp"
+#include "takt/agent/flow.hpp"
 
 #include <algorithm>
 #include <map>
 #include <queue>
 #include <set>
 
-namespace ordo::agent {
+namespace takt::agent {
 
 ValidationResult validateFlow(const FlowSpec& spec, const AgentRegistry& registry)
 {
@@ -74,4 +74,4 @@ ValidationResult validateFlow(const FlowSpec& spec, const AgentRegistry& registr
     return {};
 }
 
-} // namespace ordo::agent
+} // namespace takt::agent

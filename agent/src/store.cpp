@@ -1,9 +1,9 @@
-#include "ordo/agent/store.hpp"
+#include "takt/agent/store.hpp"
 
 #include <algorithm>
 #include <stdexcept>
 
-namespace ordo::agent {
+namespace takt::agent {
 
 void InMemoryStore::createFlow(const Flow& flow)
 {
@@ -246,4 +246,4 @@ std::vector<RunnerInfo> InMemoryStore::listRunners() const
     return result;
 }
 
-} // namespace ordo::agent
+} // namespace takt::agent

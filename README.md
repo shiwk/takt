@@ -1,6 +1,6 @@
-# Ordo
+# Takt
 
-Ordo is a scheduling kernel for multi-agent systems. It owns the outer loop —
+Takt is a scheduling kernel for multi-agent systems. It owns the outer loop —
 flows, jobs, leases, retries, concurrency budgets, cancellation and an event log
 — and leaves the inner model/tool loop to the agent harness it launches.
 
@@ -19,7 +19,7 @@ The current implementation is a working, hermetic prototype:
 - Stateless runners with lease heartbeats and reclaim, `slots` concurrent jobs,
   each in its own worker process, and a fake runtime.
 - An optional single-controller SQLite `StateStore` adapter for crash-durable
-  flow, job, event and runner state (`-DORDO_ENABLE_SQLITE=ON`).
+  flow, job, event and runner state (`-DTAKT_ENABLE_SQLITE=ON`).
 - 44 hermetic tests by default; 49 when SQLite is enabled, covering contracts,
   scheduling, HTTP, runner concurrency, two-runner failover and store recovery.
 
@@ -39,7 +39,7 @@ agent/              contracts, validation, in-memory/SQLite stores, scheduler
 api/                HTTP server/client (Boost.Beast)
 controller/         controller process and HTTP routes
 runner/             runner loop, runtime interface, fake and process runtimes,
-                    ordo_job_worker (one process per executing job)
+                    takt_job_worker (one process per executing job)
 test/unit/          contracts, scheduler and SQLite store tests
 test/integration/   HTTP, runner concurrency and two-runner tests
 scripts/            build.sh, test.sh
@@ -57,7 +57,7 @@ supported.
 ./scripts/test.sh --output-on-failure
 
 # Optional durable SQLite StateStore (requires sqlite3 development headers)
-./scripts/build.sh -DORDO_ENABLE_SQLITE=ON
+./scripts/build.sh -DTAKT_ENABLE_SQLITE=ON
 ```
 
 Both scripts default to `/tmp/build`; set `BUILD_DIR` to override.
@@ -65,8 +65,8 @@ Both scripts default to `/tmp/build`; set `BUILD_DIR` to override.
 ## Running the demo
 
 ```bash
-/tmp/build/ordo_controller --port 18080 --max-concurrency 2 &
-/tmp/build/ordo_runner_app --controller-port 18080 --slots 2 &
+/tmp/build/takt_controller --port 18080 --max-concurrency 2 &
+/tmp/build/takt_runner_app --controller-port 18080 --slots 2 &
 
 curl -s -X POST localhost:18080/v1/flows -d '{
   "flow": {"name": "demo", "nodes": [
@@ -77,7 +77,7 @@ curl -s -X POST localhost:18080/v1/flows -d '{
 }'
 ```
 
-The runner starts one `ordo_job_worker` process per executing job; `--slots`
+The runner starts one `takt_job_worker` process per executing job; `--slots`
 caps how many run at the same time.
 
 ## License

@@ -2,10 +2,10 @@
 
 #include <string>
 
-#include "ordo/agent/status.hpp"
-#include "ordo/agent/types.hpp"
+#include "takt/agent/status.hpp"
+#include "takt/agent/types.hpp"
 
-namespace ordo::agent {
+namespace takt::agent {
 
 // A job is one scheduled execution of one node. Runtime and model are copied
 // from the AgentSpec at submission time so that editing an agent definition
@@ -37,4 +37,4 @@ struct Job {
     std::string idempotencyKey;
 };
 
-} // namespace ordo::agent
+} // namespace takt::agent

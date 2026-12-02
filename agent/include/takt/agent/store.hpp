@@ -7,11 +7,11 @@
 #include <string>
 #include <vector>
 
-#include "ordo/agent/event.hpp"
-#include "ordo/agent/flow.hpp"
-#include "ordo/agent/job.hpp"
+#include "takt/agent/event.hpp"
+#include "takt/agent/flow.hpp"
+#include "takt/agent/job.hpp"
 
-namespace ordo::agent {
+namespace takt::agent {
 
 struct RunnerInfo {
     std::string id;
@@ -125,4 +125,4 @@ private:
     std::map<std::string, RunnerInfo> runners_;
 };
 
-} // namespace ordo::agent
+} // namespace takt::agent

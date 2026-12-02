@@ -3,11 +3,11 @@
 #include <string>
 #include <vector>
 
-#include "ordo/agent/agent_spec.hpp"
-#include "ordo/agent/status.hpp"
-#include "ordo/agent/types.hpp"
+#include "takt/agent/agent_spec.hpp"
+#include "takt/agent/status.hpp"
+#include "takt/agent/types.hpp"
 
-namespace ordo::agent {
+namespace takt::agent {
 
 // One node in a flow DAG. dependsOn is empty for a root node.
 struct FlowNode {
@@ -44,4 +44,4 @@ struct ValidationResult {
 // references to agents that are not in the registry.
 ValidationResult validateFlow(const FlowSpec& spec, const AgentRegistry& registry);
 
-} // namespace ordo::agent
+} // namespace takt::agent

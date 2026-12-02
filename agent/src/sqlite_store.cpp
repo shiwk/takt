@@ -1,4 +1,4 @@
-#include "ordo/agent/sqlite_store.hpp"
+#include "takt/agent/sqlite_store.hpp"
 
 #include <sqlite3.h>
 
@@ -9,9 +9,9 @@
 #include <utility>
 #include <vector>
 
-#include "ordo/agent/json.hpp"
+#include "takt/agent/json.hpp"
 
-namespace ordo::agent {
+namespace takt::agent {
 namespace {
 
 std::string textColumn(sqlite3_stmt* stmt, int index)
@@ -554,4 +554,4 @@ std::vector<RunnerInfo> SqliteStateStore::listRunners() const
     return runners;
 }
 
-} // namespace ordo::agent
+} // namespace takt::agent

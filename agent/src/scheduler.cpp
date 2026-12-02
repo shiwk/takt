@@ -1,4 +1,4 @@
-#include "ordo/agent/scheduler.hpp"
+#include "takt/agent/scheduler.hpp"
 
 #include <rapidjson/document.h>
 #include <rapidjson/stringbuffer.h>
@@ -8,7 +8,7 @@
 #include <set>
 #include <stdexcept>
 
-namespace ordo::agent {
+namespace takt::agent {
 namespace {
 
 const FlowNode* findNode(const FlowSpec& spec, const std::string& nodeId)
@@ -364,7 +364,7 @@ void Scheduler::appendEvent(const std::string& type,
 {
     Event event;
     event.id = newId("evt");
-    event.source = "ordo/controller";
+    event.source = "takt/controller";
     event.type = type;
     event.subject = jobId.empty() ? "flows/" + flowId : "jobs/" + jobId;
     event.timeMs = clock_->nowMs();
@@ -545,4 +545,4 @@ Timestamp Scheduler::backoffMs(int attempts) const
     return std::min(delay, config_.maxBackoffMs);
 }
 
-} // namespace ordo::agent
+} // namespace takt::agent
