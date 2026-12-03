@@ -5,7 +5,9 @@
 #include "takt/runner/capsule_runtime.hpp"
 
 #include <memory>
+#include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -48,6 +50,62 @@ public:
     }
 
     capsule::sdk::AgentSpec lastSpec;
+};
+
+class EmptyRuntime final : public capsule::sdk::AgentRuntime {
+public:
+    capsule::sdk::AgentResult run(const capsule::sdk::AgentSpec&,
+                                  const capsule::sdk::AgentTask&,
+                                  capsule::sdk::AgentContext&) override
+    {
+        capsule::sdk::AgentResult result;
+        result.ok = true;
+        return result;
+    }
+};
+
+class ThrowingRuntime final : public capsule::sdk::AgentRuntime {
+public:
+    capsule::sdk::AgentResult run(const capsule::sdk::AgentSpec&,
+                                  const capsule::sdk::AgentTask&,
+                                  capsule::sdk::AgentContext&) override
+    {
+        throw std::runtime_error("runtime exploded");
+    }
+};
+
+class AbortingRuntime final : public capsule::sdk::AgentRuntime {
+public:
+    explicit AbortingRuntime(bool* flag) : flag_(flag) {}
+
+    capsule::sdk::AgentResult run(const capsule::sdk::AgentSpec&,
+                                  const capsule::sdk::AgentTask&,
+                                  capsule::sdk::AgentContext&) override
+    {
+        *flag_ = true;
+        capsule::sdk::AgentResult result;
+        result.ok = true;
+        result.output_json = "{}";
+        return result;
+    }
+
+private:
+    bool* flag_;
+};
+
+class FailingArtifactStore final : public capsule::sdk::ArtifactStore {
+public:
+    bool put(const capsule::sdk::Artifact&) override { return false; }
+    bool get(const std::string&, capsule::sdk::Artifact&) const override
+    {
+        return false;
+    }
+    bool exists(const std::string&) const override { return false; }
+    bool remove(const std::string&) override { return false; }
+    std::vector<std::string> list(const std::string&) const override
+    {
+        return {};
+    }
 };
 
 takt::agent::Job makeJob()
@@ -126,4 +184,69 @@ TEST(TaktCapsuleRuntimeTest, HonorsAbortBeforeRun)
     const auto result = runtime.run(makeJob(), []() { return true; });
     EXPECT_FALSE(result.success);
     EXPECT_EQ("aborted", result.error);
+}
+
+TEST(TaktCapsuleRuntimeTest, NoArtifactStoreUsesCapsuleUri)
+{
+    takt::runner::CapsuleRuntime runtime(std::make_shared<EchoRuntime>());
+    const auto result = runtime.run(makeJob(), []() { return false; });
+    ASSERT_TRUE(result.success) << result.error;
+    EXPECT_EQ("capsule://jobs/job-1/result.json", result.resultUri);
+}
+
+TEST(TaktCapsuleRuntimeTest, ArtifactStoreFailureFailsJob)
+{
+    auto artifacts = std::make_shared<FailingArtifactStore>();
+    takt::runner::CapsuleRuntime runtime(
+        std::make_shared<EchoRuntime>(), artifacts);
+    const auto result = runtime.run(makeJob(), []() { return false; });
+    EXPECT_FALSE(result.success);
+    EXPECT_NE(std::string::npos, result.error.find("artifact"));
+}
+
+TEST(TaktCapsuleRuntimeTest, EmptyOutputStoresEmptyObject)
+{
+    auto artifacts = std::make_shared<capsule::sdk::MemoryArtifactStore>();
+    takt::runner::CapsuleRuntime runtime(
+        std::make_shared<EmptyRuntime>(), artifacts);
+    const auto result = runtime.run(makeJob(), []() { return false; });
+    ASSERT_TRUE(result.success) << result.error;
+
+    capsule::sdk::Artifact artifact;
+    ASSERT_TRUE(artifacts->get("jobs/job-1/result.json", artifact));
+    EXPECT_EQ("{}", artifact.data);
+}
+
+TEST(TaktCapsuleRuntimeTest, RuntimeExceptionFailsJob)
+{
+    takt::runner::CapsuleRuntime runtime(std::make_shared<ThrowingRuntime>());
+    const auto result = runtime.run(makeJob(), []() { return false; });
+    EXPECT_FALSE(result.success);
+    EXPECT_NE(std::string::npos, result.error.find("runtime exploded"));
+}
+
+TEST(TaktCapsuleRuntimeTest, AbortAfterRunFailsJob)
+{
+    bool aborted = false;
+    takt::runner::CapsuleRuntime runtime(
+        std::make_shared<AbortingRuntime>(&aborted));
+    const auto result = runtime.run(
+        makeJob(), [&aborted]() { return aborted; });
+    EXPECT_FALSE(result.success);
+    EXPECT_EQ("aborted", result.error);
+}
+
+TEST(TaktCapsuleRuntimeTest, EmptyPolicyUsesDefaultBudget)
+{
+    auto capturing = std::make_shared<CapturingRuntime>();
+    takt::runner::CapsuleRuntime runtime(capturing);
+
+    takt::agent::Job job = makeJob();
+    job.policy = takt::agent::Policy{};
+    const auto result = runtime.run(job, []() { return false; });
+    ASSERT_TRUE(result.success) << result.error;
+
+    EXPECT_EQ(16, capturing->lastSpec.budget.max_steps);
+    EXPECT_EQ(300, capturing->lastSpec.budget.max_seconds);
+    EXPECT_TRUE(capturing->lastSpec.policy.tools.empty());
 }

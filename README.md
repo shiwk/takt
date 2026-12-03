@@ -22,7 +22,7 @@ The current implementation is a working, hermetic prototype:
   flow, job, event and runner state (`-DTAKT_ENABLE_SQLITE=ON`).
 - An optional Capsule `AgentRuntime` adapter for the runner
   (`-DTAKT_WITH_CAPSULE=ON -DTAKT_CAPSULE_DIR=/path/to/capsule`).
-- 44 hermetic tests by default; 49 with SQLite, 47 with Capsule, and 52 with
+- 45 hermetic tests by default; 50 with SQLite, 55 with Capsule, and 60 with
   both, covering contracts, scheduling, HTTP, runner concurrency, two-runner
   failover, store recovery and the Capsule bridge.
 

@@ -507,3 +507,33 @@ TEST(SchedulerTest, EventCursorResumesAfterASequence)
     EXPECT_NE(std::string::npos, after.front().type.find("canceled"));
     EXPECT_EQ(1u, countEvents(after, "flow.canceled"));
 }
+TEST(SchedulerTest, SubmitCopiesAgentSpecPolicyToJob)
+{
+    Fixture fixture;
+    AgentSpec agent = makeAgent("worker");
+    agent.promptRef = "file:///prompts/worker.md";
+    agent.policy.sandbox = "read-only";
+    agent.policy.network = "proxy";
+    agent.policy.tools = {"Read"};
+    agent.policy.maxTurns = 5;
+    agent.policy.wallSeconds = 45;
+    agent.policy.maxChildren = 2;
+    agent.policy.maxDepth = 2;
+
+    FlowSpec spec;
+    spec.name = "policy-flow";
+    spec.nodes.push_back(makeNode("root", "worker"));
+
+    const Flow flow = fixture.submit(spec, {agent});
+    const auto jobs = fixture.scheduler->listJobs(flow.id);
+    ASSERT_EQ(1u, jobs.size());
+    EXPECT_EQ("file:///prompts/worker.md", jobs[0].promptRef);
+    EXPECT_EQ("read-only", jobs[0].policy.sandbox);
+    EXPECT_EQ("proxy", jobs[0].policy.network);
+    ASSERT_EQ(1u, jobs[0].policy.tools.size());
+    EXPECT_EQ("Read", jobs[0].policy.tools[0]);
+    EXPECT_EQ(5, jobs[0].policy.maxTurns);
+    EXPECT_EQ(45, jobs[0].policy.wallSeconds);
+    EXPECT_EQ(2, jobs[0].policy.maxChildren);
+    EXPECT_EQ(2, jobs[0].policy.maxDepth);
+}
