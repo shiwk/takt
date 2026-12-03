@@ -51,6 +51,7 @@ void printUsage()
 {
     std::cout
         << "usage: takt_controller [options]\n"
+        << "  --host <addr>              bind address (default loopback)\n"
         << "  --port <n>                 bind port (0 chooses a free port)\n"
         << "  --max-concurrency <n>      global running job cap (0 = unlimited)\n"
         << "  --lease-seconds <n>        job lease duration\n"
@@ -80,7 +81,9 @@ int main(int argc, char** argv)
                 return argv[++i];
             };
 
-            if (argument == "--port") {
+            if (argument == "--host") {
+                config.host = next("--host");
+            } else if (argument == "--port") {
                 const int port = parseInt(next("--port"), "--port");
                 if (port < 0 || port > 65535)
                     throw std::invalid_argument("--port must be between 0 and 65535");
@@ -140,8 +143,8 @@ int main(int argc, char** argv)
 
         takt::controller::Controller controller(config, nullptr, store);
         controller.start();
-        std::cout << "takt controller listening on 127.0.0.1:" << controller.port()
-                  << std::endl;
+        std::cout << "takt controller listening on " << controller.host() << ':'
+                  << controller.port() << std::endl;
 
         while (!g_stop.load())
             std::this_thread::sleep_for(std::chrono::milliseconds(100));

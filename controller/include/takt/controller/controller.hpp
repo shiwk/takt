@@ -17,6 +17,9 @@ namespace takt::controller {
 class Controller {
 public:
     struct Config {
+        // Empty binds the loopback address. Set "--host" to expose the
+        // controller on a specific interface.
+        std::string host;
         std::uint16_t port = 0;
         int maxConcurrency = 4;
         int leaseSeconds = 60;
@@ -43,6 +46,7 @@ public:
     void stop();
 
     std::uint16_t port() const;
+    const std::string& host() const;
 
     agent::Scheduler& scheduler() { return *scheduler_; }
     agent::StateStore& store() { return *store_; }

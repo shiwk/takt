@@ -24,6 +24,23 @@ AsyncHttpClient::Result get(AsyncHttpClient& client, const std::string& target)
     return future.get();
 }
 
+TEST(AsyncHttpTest, EmptyHostResolvesToLoopback)
+{
+    HttpServer server(
+        "", 0,
+        [](const Request&) {
+            return Response{200, "{}", "application/json", true};
+        });
+    server.start();
+    EXPECT_EQ(loopbackHost(), server.host());
+
+    HttpClient client(loopbackHost(), server.port());
+    const auto result = client.get("/v1/health");
+    EXPECT_TRUE(result.ok) << result.error;
+    EXPECT_EQ(200, result.status);
+    server.stop();
+}
+
 TEST(AsyncHttpTest, KeepAliveClientHandlesRepeatedRequests)
 {
     HttpServer server(

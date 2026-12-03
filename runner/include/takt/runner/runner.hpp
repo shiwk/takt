@@ -60,7 +60,8 @@ class Runner {
 public:
     struct Config {
         std::string id;
-        std::string host = "127.0.0.1";
+        // Empty uses the loopback address.
+        std::string host;
         std::uint16_t port = 0;
         // Maximum jobs this runner executes at the same time. The runner only
         // leases enough jobs to fill its free slots, so the controller's

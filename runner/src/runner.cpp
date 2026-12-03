@@ -244,12 +244,17 @@ public:
         : config_(std::move(config))
         , runtime_(std::move(runtime))
         , control_(std::make_shared<http::AsyncHttpClient>(
-              io_, config_.host, config_.port, 5000))
+              io_,
+              config_.host.empty() ? http::loopbackHost() : config_.host,
+              config_.port,
+              5000))
         , pollTimer_(io_)
         , registerTimer_(io_)
     {
         if (!runtime_)
             throw std::invalid_argument("runner requires a runtime");
+        if (config_.host.empty())
+            config_.host = http::loopbackHost();
     }
 
     ~Impl() { stop(); }

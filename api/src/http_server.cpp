@@ -19,6 +19,17 @@
 #include <vector>
 
 namespace takt::http {
+
+std::string loopbackHost()
+{
+    return boost::asio::ip::address_v4::loopback().to_string();
+}
+
+std::string userAgent()
+{
+    return "takt/" TAKT_VERSION;
+}
+
 namespace {
 
 namespace asio = boost::asio;
@@ -34,11 +45,11 @@ public:
             ServerOptions options,
             std::function<void(const std::shared_ptr<Session>&)> onClose)
         : stream_(std::move(socket))
+        , parser_(std::make_unique<bhttp::request_parser<bhttp::string_body>>())
         , handler_(std::move(handler))
         , handlerPool_(handlerPool)
         , options_(options)
         , onClose_(std::move(onClose))
-        , parser_(std::make_unique<bhttp::request_parser<bhttp::string_body>>())
     {
         parser_->body_limit(options_.maxBodyBytes);
     }
@@ -111,7 +122,7 @@ private:
             && request.keep_alive();
         auto response = std::make_shared<bhttp::response<bhttp::string_body>>(
             static_cast<bhttp::status>(outgoing.status), request.version());
-        response->set(bhttp::field::server, "takt/0.1");
+        response->set(bhttp::field::server, userAgent());
         response->set(bhttp::field::content_type, outgoing.contentType);
         response->keep_alive(keepAlive);
         response->body() = std::move(outgoing.body);
@@ -152,7 +163,7 @@ private:
 class HttpServer::Impl : public std::enable_shared_from_this<HttpServer::Impl> {
 public:
     Impl(std::string host, std::uint16_t port, Handler handler, ServerOptions options)
-        : host_(std::move(host))
+        : host_(host.empty() ? loopbackHost() : std::move(host))
         , requestedPort_(port)
         , handler_(std::move(handler))
         , options_(options)
@@ -238,6 +249,7 @@ public:
     }
 
     std::uint16_t port() const { return port_; }
+    const std::string& host() const { return host_; }
 
 private:
     void doAccept()
@@ -321,6 +333,11 @@ void HttpServer::stop()
 std::uint16_t HttpServer::port() const
 {
     return impl_->port();
+}
+
+const std::string& HttpServer::host() const
+{
+    return impl_->host();
 }
 
 } // namespace takt::http

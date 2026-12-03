@@ -143,7 +143,7 @@ Controller::Controller(Config config,
     scheduler_ = std::make_shared<agent::Scheduler>(
         store_, registry_, schedulerConfig, clock_);
     server_ = std::make_unique<http::HttpServer>(
-        "127.0.0.1",
+        config_.host,
         config_.port,
         [this](const http::Request& request) { return handle(request); });
 }
@@ -188,6 +188,11 @@ void Controller::stop()
 std::uint16_t Controller::port() const
 {
     return server_->port();
+}
+
+const std::string& Controller::host() const
+{
+    return server_->host();
 }
 
 http::Response Controller::handle(const http::Request& request)

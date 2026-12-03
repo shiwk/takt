@@ -31,8 +31,10 @@ class TempDir {
 public:
     TempDir()
     {
-        const char* tmp = std::getenv("TMPDIR");
-        std::string base = (tmp != nullptr && *tmp != '\0') ? tmp : "/tmp";
+        std::error_code error;
+        std::string base = std::filesystem::temp_directory_path(error).string();
+        if (error)
+            return;
         while (base.size() > 1 && base.back() == '/')
             base.pop_back();
 

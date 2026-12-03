@@ -175,7 +175,7 @@ private:
             methodVerb(current_->method), current_->target, 11);
         request->set(bhttp::field::host,
                      host_ + ":" + std::to_string(port_));
-        request->set(bhttp::field::user_agent, "takt/0.1");
+        request->set(bhttp::field::user_agent, userAgent());
         request->set(bhttp::field::content_type, "application/json");
         request->keep_alive(keepAlive_);
         request->body() = current_->body;

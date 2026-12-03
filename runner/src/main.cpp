@@ -12,6 +12,7 @@
 #include <chrono>
 #include <csignal>
 #include <cstdint>
+#include <filesystem>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -22,6 +23,15 @@
 namespace {
 
 std::atomic<bool> g_stop{false};
+
+std::string defaultCapsuleArtifactDir()
+{
+    std::error_code error;
+    const auto temp = std::filesystem::temp_directory_path(error);
+    if (error)
+        return "takt-capsule-artifacts";
+    return (temp / "takt-capsule-artifacts").string();
+}
 
 void handleSignal(int)
 {
@@ -45,7 +55,7 @@ void printUsage()
 {
     std::cout
         << "usage: takt_runner [options]\n"
-        << "  --controller-host <host>   controller host (default 127.0.0.1)\n"
+        << "  --controller-host <host>   controller host (default loopback)\n"
         << "  --controller-port <n>      controller port (required)\n"
         << "  --id <id>                  runner id (default generated)\n"
         << "  --slots <n>                lease slots per poll\n"
@@ -58,7 +68,7 @@ void printUsage()
         << "  --capsule-arg <arg>        extra capsule worker argument (repeatable)\n"
         << "  --capsule-timeout <n>      capsule worker timeout seconds (default 300)\n"
         << "  --capsule-artifact-dir <p> capsule result directory\n"
-        << "                             (default /tmp/takt-capsule-artifacts)\n"
+        << "                             (default: system temp directory)\n"
         << "  --capsule-sandbox <mode>   host (default) or docker\n"
         << "  --capsule-image <image>    container image for docker mode\n"
         << "  --capsule-mount <h:c[:ro|rw]>  bind mount (repeatable)\n"
@@ -109,7 +119,7 @@ int main(int argc, char** argv)
     std::string capsuleWorker;
     std::vector<std::string> capsuleArgs;
     int capsuleTimeout = 300;
-    std::string capsuleArtifactDir = "/tmp/takt-capsule-artifacts";
+    std::string capsuleArtifactDir = defaultCapsuleArtifactDir();
     std::string capsuleSandbox = "host";
     std::string capsuleImage;
     std::vector<std::string> capsuleMounts;
@@ -191,6 +201,8 @@ int main(int argc, char** argv)
         std::cerr << "--controller-port is required\n";
         return 2;
     }
+    if (config.host.empty())
+        config.host = takt::http::loopbackHost();
 
     std::signal(SIGINT, handleSignal);
     std::signal(SIGTERM, handleSignal);

@@ -60,6 +60,7 @@ add_library(takt_http
     api/src/http_server.cpp)
 target_include_directories(takt_http PUBLIC api/include)
 target_link_libraries(takt_http PUBLIC Boost::headers Threads::Threads)
+target_compile_definitions(takt_http PRIVATE TAKT_VERSION="${PROJECT_VERSION}")
 target_compile_options(takt_http PRIVATE -Wall -Wextra -Wpedantic)
 
 set(TAKT_RUNNER_SOURCES

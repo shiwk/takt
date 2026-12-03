@@ -63,6 +63,36 @@ TEST(RunnerResilienceTest, RegistrationRetriesUntilControllerAccepts)
     server.stop();
 }
 
+TEST(RunnerResilienceTest, EmptyHostUsesLoopback)
+{
+    std::atomic<int> registrations{0};
+    http::HttpServer server(
+        "", 0,
+        [&registrations](const http::Request& request) {
+            if (request.target == "/v1/runners/register") {
+                ++registrations;
+                return http::Response{200, "{}", "application/json"};
+            }
+            if (request.target.find("/lease") != std::string::npos)
+                return http::Response{200, "{\"jobs\":[]}", "application/json"};
+            return http::Response{404, "{}", "application/json"};
+        });
+    server.start();
+
+    Runner::Config config;
+    config.port = server.port();
+    config.slots = 1;
+    config.leaseSeconds = 2;
+    config.pollMs = 10;
+    config.runtime = "fake";
+
+    Runner runner(config, std::make_shared<FakeRuntime>());
+    runner.start();
+    EXPECT_TRUE(waitFor([&registrations] { return registrations >= 1; }));
+    runner.stop();
+    server.stop();
+}
+
 TEST(RunnerResilienceTest, LeaseNotFoundTriggersReRegistration)
 {
     std::atomic<int> registrations{0};

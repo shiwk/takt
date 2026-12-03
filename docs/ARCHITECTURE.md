@@ -18,7 +18,7 @@ In scope:
 - Contract types: `Flow`, `Job`, `AgentSpec`, `Policy`, `Event`, `RunnerInfo`.
 - A single-process controller: validation, DAG promotion, scheduling, leases,
   retries, cancellation and an event log.
-- Stateless runners that poll the controller over loopback HTTP and execute jobs
+- Stateless runners that poll the controller over HTTP and execute jobs
   through a pluggable `Runtime` interface.
 - A fake runtime so the whole scheduler is exercised hermetically.
 - An in-memory `StateStore` for tests and an optional single-controller SQLite
@@ -55,7 +55,7 @@ Out of scope for the current implementation:
                           │  │ async HTTP srv │  │
                           │  └────────────────┘  │
                           └──────────┬───────────┘
-                                     │  /v1 over loopback HTTP
+                                     │  /v1 over HTTP
                     ┌────────────────┴────────────────┐
                     ▼                                 ▼
            ┌─────────────────┐               ┌─────────────────┐
@@ -168,7 +168,8 @@ Events currently emitted: `flow.submitted`, `flow.queued`, `flow.running`,
 
 ## HTTP API
 
-The controller binds `127.0.0.1` today. All responses are JSON.
+The controller binds the loopback address by default; pass `--host <addr>` to
+bind another interface. All responses are JSON.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -304,14 +305,14 @@ or environment variables.
 | `ContractsTest` | JSON round-trips for policy, agent, job, flow, event and submit request; malformed input; empty/duplicate ids, missing dependency, cycles, unknown agent |
 | `SchedulerTest` | DAG promotion, all four concurrency caps, priority, backoff, retry exhaustion, lease reclaim and expiry, duplicate completion, idempotency, cancellation, event cursor |
 | `HttpTest` | Health, submit/query/lease/heartbeat/complete/events, stale `409`, malformed `400/404`, cancellation, list endpoints, and a partial request that does not block other clients |
-| `AsyncHttpTest` | Keep-alive reuse, request timeout enforcement, and stale timeout callbacks not poisoning the next request |
+| `AsyncHttpTest` | Empty-host loopback binding, keep-alive reuse, request timeout enforcement, and stale timeout callbacks not poisoning the next request |
 | `TwoRunnerTest` | Runtime advertisement in runner registration; global cap across two in-process runners; one runner stops, its lease expires, the other takes over exactly once |
 | `RunnerSlotsTest` | `slots` jobs execute concurrently; the process runtime runs a job in a child process; stopping the runner terminates a running child; child job failures and a missing worker are reported without crashing the runner |
-| `RunnerResilienceTest` | Registration retries until the controller accepts, and a `404` lease response triggers re-registration |
+| `RunnerResilienceTest` | Empty-host loopback resolution, registration retries until the controller accepts, and a `404` lease response triggers re-registration |
 | `SqliteStoreTest` | Flow/job/event/runner persistence across reopen, conditional lease operations, expired-lease reclaim, idempotency keys, a scheduler on the SQLite store, and controller recovery after restart |
 
-51 hermetic tests by default; 57 with `-DTAKT_ENABLE_SQLITE=ON`, 61 with
-`-DTAKT_WITH_CAPSULE=ON`, and 67 with both.
+53 hermetic tests by default; 59 with `-DTAKT_ENABLE_SQLITE=ON`, 63 with
+`-DTAKT_WITH_CAPSULE=ON`, and 69 with both.
 
 ## Distribution readiness
 
@@ -347,7 +348,8 @@ Known limitations:
 
 - SQLite is single-controller; there is no multi-controller leader election or
   shared-store coordination yet.
-- Loopback-only HTTP, no auth or TLS.
+- No authentication or TLS; binding a non-loopback host is the operator's
+  responsibility.
 - One scheduler mutex; fine for a single controller, not for a multi-controller
   deployment.
 - A child process that hangs while its lease is still being renewed is not

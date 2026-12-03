@@ -11,6 +11,13 @@
 
 namespace takt::http {
 
+// Canonical loopback address, resolved at runtime rather than spelled out in
+// call sites.
+std::string loopbackHost();
+
+// User-Agent and Server header value, derived from the project version.
+std::string userAgent();
+
 struct Request {
     std::string method;
     std::string target;
@@ -115,6 +122,7 @@ public:
     void stop();
 
     std::uint16_t port() const;
+    const std::string& host() const;
 
 private:
     class Impl;

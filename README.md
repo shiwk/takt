@@ -26,7 +26,7 @@ The current implementation is a working, hermetic prototype:
   recovers its schedules from the store on restart.
 - An optional Capsule `AgentRuntime` adapter for the runner
   (`-DTAKT_WITH_CAPSULE=ON -DTAKT_CAPSULE_DIR=/path/to/capsule`).
-- 51 hermetic tests by default; 57 with SQLite, 61 with Capsule, and 67 with
+- 53 hermetic tests by default; 59 with SQLite, 63 with Capsule, and 69 with
   both, covering contracts, scheduling, async HTTP, runner concurrency,
   registration/lease recovery, two-runner failover, store recovery and the
   Capsule bridge.
@@ -138,7 +138,9 @@ curl -s -X POST localhost:18080/v1/flows -d '{
 ```
 
 The runner starts one `takt_job_worker` process per executing job; `--slots`
-caps how many run at the same time.
+caps how many run at the same time. The controller binds loopback by default;
+use `--host <addr>` and `--controller-host <host>` to move the two processes
+onto different interfaces.
 
 ## License
 
