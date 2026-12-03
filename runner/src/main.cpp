@@ -4,6 +4,7 @@
 #ifdef TAKT_HAS_CAPSULE
 #include "capsule/artifact.hpp"
 #include "capsule/process_agent_runtime.hpp"
+#include "capsule/sandbox.hpp"
 #include "takt/runner/capsule_runtime.hpp"
 #endif
 
@@ -57,8 +58,47 @@ void printUsage()
         << "  --capsule-arg <arg>        extra capsule worker argument (repeatable)\n"
         << "  --capsule-timeout <n>      capsule worker timeout seconds (default 300)\n"
         << "  --capsule-artifact-dir <p> capsule result directory\n"
-        << "                             (default /tmp/takt-capsule-artifacts)\n";
+        << "                             (default /tmp/takt-capsule-artifacts)\n"
+        << "  --capsule-sandbox <mode>   host (default) or docker\n"
+        << "  --capsule-image <image>    container image for docker mode\n"
+        << "  --capsule-mount <h:c[:ro|rw]>  bind mount (repeatable)\n"
+        << "  --capsule-container-workdir <p> container working directory\n"
+        << "  --capsule-network <name>    docker network (default none)\n"
+        << "  --capsule-memory <size>     docker memory limit (default 512m)\n"
+        << "  --capsule-cpus <n>          docker CPU limit (default 0.5)\n"
+        << "  --capsule-user <uid:gid>    container user\n";
 }
+
+#ifdef TAKT_HAS_CAPSULE
+capsule::sdk::ContainerMount parseMount(const std::string& value)
+{
+    std::vector<std::string> parts;
+    std::size_t start = 0;
+    while (start <= value.size()) {
+        const std::size_t colon = value.find(':', start);
+        parts.push_back(value.substr(
+            start, colon == std::string::npos ? std::string::npos : colon - start));
+        if (colon == std::string::npos)
+            break;
+        start = colon + 1;
+    }
+    if (parts.size() < 2 || parts.size() > 3 || parts[0].empty()
+        || parts[1].empty()) {
+        throw std::invalid_argument(
+            "invalid --capsule-mount (expected host:container[:ro|rw])");
+    }
+
+    bool readOnly = true;
+    if (parts.size() == 3) {
+        if (parts[2] == "rw")
+            readOnly = false;
+        else if (parts[2] != "ro")
+            throw std::invalid_argument(
+                "invalid --capsule-mount mode (expected ro or rw)");
+    }
+    return {parts[0], parts[1], readOnly};
+}
+#endif
 
 } // namespace
 
@@ -70,6 +110,14 @@ int main(int argc, char** argv)
     std::vector<std::string> capsuleArgs;
     int capsuleTimeout = 300;
     std::string capsuleArtifactDir = "/tmp/takt-capsule-artifacts";
+    std::string capsuleSandbox = "host";
+    std::string capsuleImage;
+    std::vector<std::string> capsuleMounts;
+    std::string capsuleContainerWorkdir;
+    std::string capsuleNetwork = "none";
+    std::string capsuleMemory = "512m";
+    std::string capsuleCpus = "0.5";
+    std::string capsuleUser;
 
     try {
         for (int i = 1; i < argc; ++i) {
@@ -107,6 +155,24 @@ int main(int argc, char** argv)
                 capsuleTimeout = parseInt(next("--capsule-timeout"), "--capsule-timeout");
             } else if (argument == "--capsule-artifact-dir") {
                 capsuleArtifactDir = next("--capsule-artifact-dir");
+            } else if (argument == "--capsule-sandbox") {
+                capsuleSandbox = next("--capsule-sandbox");
+                if (capsuleSandbox != "host" && capsuleSandbox != "docker")
+                    throw std::invalid_argument("--capsule-sandbox must be host or docker");
+            } else if (argument == "--capsule-image") {
+                capsuleImage = next("--capsule-image");
+            } else if (argument == "--capsule-mount") {
+                capsuleMounts.push_back(next("--capsule-mount"));
+            } else if (argument == "--capsule-container-workdir") {
+                capsuleContainerWorkdir = next("--capsule-container-workdir");
+            } else if (argument == "--capsule-network") {
+                capsuleNetwork = next("--capsule-network");
+            } else if (argument == "--capsule-memory") {
+                capsuleMemory = next("--capsule-memory");
+            } else if (argument == "--capsule-cpus") {
+                capsuleCpus = next("--capsule-cpus");
+            } else if (argument == "--capsule-user") {
+                capsuleUser = next("--capsule-user");
             } else if (argument == "--help" || argument == "-h") {
                 printUsage();
                 return 0;
@@ -135,14 +201,39 @@ int main(int argc, char** argv)
 #ifdef TAKT_HAS_CAPSULE
             if (capsuleWorker.empty())
                 throw std::invalid_argument("--capsule-worker is required for --runtime capsule");
+            const std::vector<std::string> envAllowlist = {
+                "PATH", "HOME", "TMPDIR", "LANG", "LC_ALL",
+                "CAPSULE_CLAUDE_DRY_RUN", "CAPSULE_CLAUDE_BIN",
+                "CAPSULE_CODEX_DRY_RUN", "CAPSULE_CODEX_BIN",
+                "CAPSULE_CODEX_CWD"};
+
             capsule::sdk::ProcessSpec spec;
-            spec.executable = capsuleWorker;
-            spec.args = capsuleArgs;
-            spec.timeout_seconds = capsuleTimeout;
-            spec.env_allowlist = {"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL",
-                                  "CAPSULE_CLAUDE_DRY_RUN", "CAPSULE_CLAUDE_BIN",
-                                  "CAPSULE_CODEX_DRY_RUN", "CAPSULE_CODEX_BIN",
-                                  "CAPSULE_CODEX_CWD"};
+            if (capsuleSandbox == "docker") {
+                if (capsuleImage.empty())
+                    throw std::invalid_argument(
+                        "--capsule-image is required for --capsule-sandbox docker");
+                capsule::sdk::ContainerSpec container;
+                container.image = capsuleImage;
+                container.command.push_back(capsuleWorker);
+                container.command.insert(container.command.end(),
+                                         capsuleArgs.begin(), capsuleArgs.end());
+                for (const std::string& mount : capsuleMounts)
+                    container.mounts.push_back(parseMount(mount));
+                container.workdir = capsuleContainerWorkdir;
+                container.network = capsuleNetwork;
+                container.memory = capsuleMemory;
+                container.cpus = capsuleCpus;
+                container.user = capsuleUser;
+                container.timeout_seconds = capsuleTimeout;
+                container.env_allowlist = envAllowlist;
+                spec = capsule::sdk::dockerProcessSpec(container);
+            } else {
+                spec.executable = capsuleWorker;
+                spec.args = capsuleArgs;
+                spec.timeout_seconds = capsuleTimeout;
+                spec.env_allowlist = envAllowlist;
+            }
+
             auto artifacts = std::make_shared<capsule::sdk::FilesystemArtifactStore>(
                 capsuleArtifactDir);
             if (!artifacts->ok())

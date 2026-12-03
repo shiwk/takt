@@ -96,6 +96,24 @@ Claude Code harness worker. It uses the operator's existing Claude Code
 login/token plan and never reads credentials. Test the protocol without a
 billable model call with `CAPSULE_CLAUDE_DRY_RUN=1`.
 
+Capsule also provides a Docker container sandbox:
+
+```bash
+./takt_runner_app --controller-port 18080 \
+  --runtime capsule \
+  --capsule-sandbox docker \
+  --capsule-image <image> \
+  --capsule-worker /path/inside/container/worker \
+  --capsule-mount /host/capsule:/capsule:ro \
+  --capsule-container-workdir /workspace \
+  --capsule-artifact-dir /var/lib/takt/artifacts
+```
+
+Docker mode uses `--network none`, a read-only root filesystem, tmpfs `/tmp`,
+`--cap-drop ALL`, `no-new-privileges`, pids/memory/CPU limits and explicit
+bind mounts. Additional options: `--capsule-mount`, `--capsule-network`,
+`--capsule-memory`, `--capsule-cpus`, `--capsule-user`.
+
 ## Running the demo
 
 ```bash
