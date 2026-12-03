@@ -6,8 +6,8 @@ here is implemented yet unless explicitly marked.
 
 ## 1. Summary
 
-Takt is an **agent scheduling control plane**, not a message broker. The
-target architecture separates three concerns:
+Takt is an **agent scheduling control plane**. The target architecture
+separates three concerns:
 
 1. **Transport** moves events and commands. It is replaceable: an in-process
    dispatcher in the local profile, HTTP for runners, and optionally NATS or
@@ -28,13 +28,9 @@ Events are used for notification and integration. The scheduler remains the
 only writer of scheduling state. This is **event-driven orchestration**, not
 pure choreography.
 
-The design deliberately rejects two tempting shortcuts:
-
-- Turning the scheduler into a free-for-all pub/sub system where every role
-  decides what runs next. That loses global concurrency, leases, retries and a
-  single answer to "what is this flow doing?".
-- Evolving the legacy in-process bus into a distributed broker. That is a
-  multi-year infrastructure project, not agent scheduling.
+The design deliberately avoids turning the scheduler into a free-for-all
+pub/sub system where every role decides what runs next. That loses global
+concurrency, leases, retries and a single answer to "what is this flow doing?".
 
 ## 2. Decision summary
 
@@ -46,7 +42,7 @@ The design deliberately rejects two tempting shortcuts:
 | D4 | Runners pull leases; events do not assign work | Runner capacity and backpressure stay under control |
 | D5 | Store is the source of truth; outbox publishes events | State and events cannot diverge on crash |
 | D6 | One writer per flow; leader first, partitioning later | Correctness before multi-controller scale |
-| D7 | Freeze the legacy bus; extract semantics, not code | xslplan still depends on it |
+| D7 | Keep scheduling independent of any harness | Runtimes are replaceable adapters |
 | D8 | One architecture, two deployment profiles | Local and distributed share contracts, state machine and agent protocol; only store/transport adapters change |
 
 ## 3. Goals and non-goals
@@ -537,12 +533,10 @@ indefinitely; the outbox publisher owns retry and backoff.
 - An SSE endpoint is optional and only when a local subscriber needs lower
   latency than polling.
 
-The in-process dispatcher is a small new adapter over the event envelope. It is
-**not** the legacy `Bus`/`Role` implementation: no role masks, no
-`OfficeCenter`, no process-local `shared_ptr` events. It provides bounded
-queues, type/flow/job filters and the same envelope as the broker adapter. If no
-local subscriber exists yet, the dispatcher can be deferred; the event log and
-the polling API are sufficient.
+The in-process dispatcher is a small adapter over the event envelope. It
+provides bounded queues, type/flow/job filters and the same envelope as the
+broker adapter. If no local subscriber exists yet, the dispatcher can be
+deferred; the event log and the polling API are sufficient.
 
 No broker is deployed in the local profile. The event transport interface exists
 so that a broker can be added without touching the scheduler or the agent
@@ -828,37 +822,12 @@ used as metric labels.
 - The default suite stays hermetic: no network outside `127.0.0.1`, no
   credentials, no external broker.
 
-## 15. Legacy event bus
+## 15. Compatibility
 
-The legacy event bus is not part of this repository. It remains in the separate
-legacy dreamgranada project, which xslplan still uses, and is frozen there:
-
-- no new features;
-- correctness and security fixes only;
-- new Takt modules never include its headers.
-
-What carries forward is the **semantic model**, not the code: roles declare
-interest, publishers do not know subscribers, events are facts. That model is
-expressed in the new agent protocol and subscription contracts. The local
-profile does not use the legacy bus either; its in-process dispatcher is a new
-adapter over the same envelope used by the broker, so a subscriber written for
-the local profile can move to the distributed profile without changing its
-contract.
-
-Deletion criteria in the legacy project:
-
-1. xslplan no longer includes legacy headers (`roles.hpp`, `event.hpp`,
-   `office.hpp`, `bus.hpp`).
-2. xslplan runs on the new Flow/Job API.
-3. The legacy project is archived or explicitly dropped.
-
-Before deleting it, inventory the legacy tree. Extract a generic utility only if
-it is actually used and tested; do not port business abstractions such as
-`OfficeCenter` or role masks into Takt.
-
-This repository started clean: it contains only the new modules and does not
-carry the legacy tree. The old project remains available to xslplan until the
-migration completes.
+Takt exposes a versioned `Flow`/`Job` API and a runner protocol. Transport and
+persistence are internal adapters; applications integrate through the public
+contracts. Additive fields remain within a major version, and breaking changes
+bump the API/schema version.
 
 ## 16. Roadmap
 
@@ -899,8 +868,7 @@ migration completes.
 ### Phase 5: ecosystem
 
 - Codex and dsh adapters.
-- xslplan migration to the new API.
-- Legacy event bus removed from the new project.
+- Application integration against a pinned release.
 
 ### Phase 6: advanced scheduling
 
@@ -933,9 +901,6 @@ migration completes.
    Recommendation: separate audit stream with longer retention.
 9. **Schema evolution**: additive fields within a major version; breaking
    changes bump `schema_version` and the API version. Confirm the policy.
-10. **Legacy deletion date**: tie it to the xslplan migration, not to a date.
-11. **Repository packaging**: decided. This repository contains only the new
-    modules; the legacy project remains separate for xslplan.
 
 ## 18. Appendix: mapping to the current code
 

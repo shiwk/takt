@@ -6,7 +6,7 @@ describes what is implemented today.
 The current implementation validates the outer-loop design: a controller
 schedules work, runners execute it, and an HTTP contract keeps the two sides
 decoupled. It deliberately avoids model calls, production credentials and any
-xslplan business logic. The result is a small, testable kernel with an
+business-specific logic. The result is a small, testable kernel with an
 in-memory store for tests and a single-controller SQLite store for crash
 durability. Real agent runtimes and a distributed store remain later work.
 
@@ -244,8 +244,8 @@ runner.
 
 ## Build and test
 
-The supported toolchain is the `xslplan-dev:latest` container (GCC 11, CMake
-3.31, Boost 1.89). The host macOS toolchain is not supported.
+The reference toolchain is GCC 11, CMake 3.31 and Boost 1.89. macOS with
+Homebrew Boost is also supported.
 
 ```bash
 # from the repository root
@@ -325,4 +325,4 @@ Planned order:
 2. Codex CLI adapter (Apache-2.0).
 3. dsh adapter (experimental; JSON-RPC profile).
 4. Durable store and multi-controller/queue deployment.
-5. xslplan integration against a pinned release.
+5. Application integration against a pinned release.

@@ -26,10 +26,6 @@ The current implementation is a working, hermetic prototype:
   both, covering contracts, scheduling, HTTP, runner concurrency, two-runner
   failover, store recovery and the Capsule bridge.
 
-This repository contains only the new scheduling kernel. The legacy event-bus
-implementation remains in the separate legacy project while xslplan migrates;
-new modules never depend on it.
-
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the architecture, contracts,
 API, scheduler invariants and limitations. See
 [docs/DESIGN.md](docs/DESIGN.md) for the target layered event-driven design
@@ -52,8 +48,8 @@ docs/               architecture and design notes
 ## Build and test
 
 The first version is hermetic and was built and tested on macOS with Homebrew
-Boost. The `xslplan-dev:latest` container path is also supported; the SQLite
-profile additionally requires sqlite3 development headers.
+Boost. A Linux container with CMake, GCC/Clang and Boost is also supported; the
+SQLite profile additionally requires sqlite3 development headers.
 
 ```bash
 ./scripts/build.sh
@@ -65,7 +61,7 @@ profile additionally requires sqlite3 development headers.
 
 # Optional Capsule AgentRuntime adapter
 ./scripts/build.sh -DTAKT_WITH_CAPSULE=ON \
-  -DTAKT_CAPSULE_DIR=/Users/kk/workspace/dev/capsule
+  -DTAKT_CAPSULE_DIR=/path/to/capsule
 ```
 
 Both scripts default to `/tmp/build`; set `BUILD_DIR` to override.
