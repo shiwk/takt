@@ -32,7 +32,8 @@ public:
 
     explicit Controller(Config config,
                         std::shared_ptr<agent::Clock> clock =
-                            std::make_shared<agent::SystemClock>());
+                            std::make_shared<agent::SystemClock>(),
+                        std::shared_ptr<agent::StateStore> store = nullptr);
     ~Controller();
 
     Controller(const Controller&) = delete;
@@ -52,7 +53,7 @@ private:
 
     Config config_;
     std::shared_ptr<agent::Clock> clock_;
-    std::shared_ptr<agent::InMemoryStore> store_;
+    std::shared_ptr<agent::StateStore> store_;
     std::shared_ptr<agent::AgentRegistry> registry_;
     std::shared_ptr<agent::Scheduler> scheduler_;
     std::unique_ptr<http::HttpServer> server_;

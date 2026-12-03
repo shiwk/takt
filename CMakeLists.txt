@@ -56,6 +56,7 @@ endif()
 
 add_library(takt_http
     api/src/http_client.cpp
+    api/src/async_http_client.cpp
     api/src/http_server.cpp)
 target_include_directories(takt_http PUBLIC api/include)
 target_link_libraries(takt_http PUBLIC Boost::headers Threads::Threads)
@@ -85,6 +86,10 @@ target_compile_options(takt_controller_lib PRIVATE -Wall -Wextra -Wpedantic)
 
 add_executable(takt_controller controller/src/main.cpp)
 target_link_libraries(takt_controller PRIVATE takt_controller_lib)
+if(TAKT_ENABLE_SQLITE)
+    target_link_libraries(takt_controller PRIVATE takt_store_sqlite)
+    target_compile_definitions(takt_controller PRIVATE TAKT_HAS_SQLITE=1)
+endif()
 
 add_executable(takt_runner_app runner/src/main.cpp)
 target_link_libraries(takt_runner_app PRIVATE takt_runner)
@@ -104,8 +109,10 @@ if(TAKT_BUILD_TESTS)
         test/unit/test_contracts.cpp
         test/unit/test_scheduler.cpp
         test/integration/test_http.cpp
+        test/integration/test_async_http.cpp
         test/integration/test_two_runners.cpp
-        test/integration/test_runner_slots.cpp)
+        test/integration/test_runner_slots.cpp
+        test/integration/test_runner_resilience.cpp)
     if(TAKT_ENABLE_SQLITE)
         list(APPEND TAKT_TEST_SOURCES test/unit/test_sqlite_store.cpp)
     endif()

@@ -1,11 +1,16 @@
 #include "takt/controller/controller.hpp"
 
+#ifdef TAKT_HAS_SQLITE
+#include "takt/agent/sqlite_store.hpp"
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <csignal>
 #include <cstdint>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -53,7 +58,9 @@ void printUsage()
         << "  --max-attempts <n>         default retry budget\n"
         << "  --retry-backoff-ms <n>     base retry backoff\n"
         << "  --runtime-cap <name=n>     per-runtime concurrency cap (repeatable)\n"
-        << "  --model-cap <name=n>       per-model concurrency cap (repeatable)\n";
+        << "  --model-cap <name=n>       per-model concurrency cap (repeatable)\n"
+        << "  --store <memory|sqlite>    state store (default memory)\n"
+        << "  --db <path>                SQLite state path\n";
 }
 
 } // namespace
@@ -61,6 +68,8 @@ void printUsage()
 int main(int argc, char** argv)
 {
     takt::controller::Controller::Config config;
+    std::string storeKind = "memory";
+    std::string dbPath;
 
     try {
         for (int i = 1; i < argc; ++i) {
@@ -90,6 +99,12 @@ int main(int argc, char** argv)
                 parseCap(next("--runtime-cap"), "--runtime-cap", config.runtimeCaps);
             } else if (argument == "--model-cap") {
                 parseCap(next("--model-cap"), "--model-cap", config.modelCaps);
+            } else if (argument == "--store") {
+                storeKind = next("--store");
+                if (storeKind != "memory" && storeKind != "sqlite")
+                    throw std::invalid_argument("--store must be memory or sqlite");
+            } else if (argument == "--db") {
+                dbPath = next("--db");
             } else if (argument == "--help" || argument == "-h") {
                 printUsage();
                 return 0;
@@ -108,7 +123,22 @@ int main(int argc, char** argv)
     std::signal(SIGTERM, handleSignal);
 
     try {
-        takt::controller::Controller controller(config);
+        std::shared_ptr<takt::agent::StateStore> store;
+        if (storeKind == "sqlite") {
+#ifdef TAKT_HAS_SQLITE
+            if (dbPath.empty())
+                throw std::invalid_argument("--db is required for --store sqlite");
+            auto sqlite = std::make_shared<takt::agent::SqliteStateStore>(dbPath);
+            if (!sqlite->ok())
+                throw std::runtime_error("cannot open SQLite store: " + dbPath);
+            store = sqlite;
+#else
+            throw std::invalid_argument(
+                "this controller was built without SQLite support");
+#endif
+        }
+
+        takt::controller::Controller controller(config, nullptr, store);
         controller.start();
         std::cout << "takt controller listening on 127.0.0.1:" << controller.port()
                   << std::endl;

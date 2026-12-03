@@ -7,8 +7,9 @@ The current implementation validates the outer-loop design: a controller
 schedules work, runners execute it, and an HTTP contract keeps the two sides
 decoupled. It deliberately avoids model calls, production credentials and any
 business-specific logic. The result is a small, testable kernel with an
-in-memory store for tests and a single-controller SQLite store for crash
-durability. Real agent runtimes and a distributed store remain later work.
+in-memory store for tests, an async transport with explicit timeouts and
+retries, and a single-controller SQLite store for crash durability. Real agent
+harnesses plug in through Capsule; a distributed store remains later work.
 
 ## Scope
 
@@ -22,12 +23,13 @@ In scope:
 - A fake runtime so the whole scheduler is exercised hermetically.
 - An in-memory `StateStore` for tests and an optional single-controller SQLite
   `StateStore` for crash durability (`-DTAKT_ENABLE_SQLITE=ON`).
-- A hermetic test suite: contract round-trips, scheduler invariants, HTTP
+- A hermetic test suite: contract round-trips, scheduler invariants, async HTTP
   integration, two-runner failover and SQLite recovery.
 
 Out of scope for the current implementation:
 
-- Real model or CLI harness adapters (Claude Code, Codex, dsh).
+- Harness-specific code inside Takt. Claude Code and Codex adapters live in
+  Capsule and reach Takt through the Capsule `AgentRuntime` bridge.
 - A distributed state store, message queue or artifact store.
 - Authentication, TLS, multi-host discovery.
 - Windows support.
@@ -50,7 +52,7 @@ Out of scope for the current implementation:
                           │  │  StateStore    │  │  in-memory or SQLite
                           │  └────────────────┘  │
                           │  ┌────────────────┐  │
-                          │  │  HTTP server   │  │
+                          │  │ async HTTP srv │  │
                           │  └────────────────┘  │
                           └──────────┬───────────┘
                                      │  /v1 over loopback HTTP
@@ -63,9 +65,10 @@ Out of scope for the current implementation:
 ```
 
 The controller is a modular monolith: one process, one scheduler mutex and one
-HTTP server. Runners are separate processes (or in-process objects in tests).
-No runner holds scheduling state; it only leases jobs, heartbeats them and
-reports completion. That split is the seam for a future distributed deployment.
+async HTTP server. Runners are separate processes (or in-process objects in
+tests). No runner holds scheduling state; it only leases jobs, heartbeats them
+and reports completion. That split is the seam for a future distributed
+deployment.
 
 ## Contracts
 
@@ -186,6 +189,38 @@ Malformed JSON, missing required fields and invalid values return `400`.
 Unknown flows, jobs and runners return `404`. Stale leases, duplicate
 completions and terminal-flow cancellation return `409`.
 
+### Transport and failure handling
+
+Both sides use Boost.Asio and Boost.Beast asynchronously; no scheduler or
+runner thread blocks on a socket.
+
+- **Server.** `HttpServer` runs `accept`, `read` and `write` on an
+  `io_context` (two I/O threads by default). Each connection has its own
+  session, parser, keep-alive loop and read/write/idle timeouts. Requests are
+  capped at 1 MiB and connections at 256. Parsed requests are dispatched to a
+  bounded handler pool; the default is one handler thread, which preserves the
+  scheduler's single-writer contract while leaving the I/O threads free. A
+  slow or partial client therefore cannot stall other clients or scheduling.
+- **Client.** `AsyncHttpClient` serializes calls per client on a strand and
+  reuses a keep-alive connection. One timeout covers resolve, connect, write
+  and read, so a hung peer always resolves to an error. It does not retry;
+  retry policy belongs to the caller, which knows whether a request is
+  idempotent.
+- **Runner retries.** Registration retries indefinitely with exponential
+  backoff (50 ms to 2 s). `start()` waits up to 5 s for the first successful
+  registration so co-launched processes are deterministic, then returns and
+  leaves the retry loop running; an unavailable controller is not fatal. Lease
+  polling backs off on transport or non-200 responses, and a `404` makes the
+  runner re-register before polling again. Job heartbeats run at one third of
+  the lease duration; three consecutive failures or a `409` mark the lease
+  lost, abort the runtime and suppress completion so a reclaimed job cannot be
+  overwritten. Completion reports retry five times with backoff (100 ms to
+  5 s); `200`, `404` and `409` are terminal.
+- **Controller recovery.** With `--store sqlite --db <path>`, the scheduler
+  state, jobs, event log and runner registrations survive a restart. A new
+  controller reconstructs its schedules from the store; expired leases are
+  reclaimed by the normal scheduler path.
+
 ## Runners and runtimes
 
 A runtime implements:
@@ -237,10 +272,12 @@ through by default. On abort (runner stopping or lease lost), the runner sends
 next to its own binary; `--worker <path>` overrides it. In-process runtimes such
 as `FakeRuntime` remain available for fast tests.
 
-The runner registers on `start`, polls for work, heartbeats while executing and
-reports completion. It stops polling and skips completion when the controller
-reports a lost lease, so a reclaimed job cannot be overwritten by a stale
-runner.
+The runner registers on `start`, then polls for work asynchronously,
+heartbeats while executing and reports completion. Each job session owns its
+own control-plane client, heartbeat timer and retry timer, so one job's network
+delay does not block the poll loop or sibling jobs. The runner stops polling
+and aborts work when the controller reports a lost lease, and it never reports
+completion after a heartbeat failure threshold or a stop request.
 
 ## Build and test
 
@@ -266,12 +303,15 @@ or environment variables.
 | --- | --- |
 | `ContractsTest` | JSON round-trips for policy, agent, job, flow, event and submit request; malformed input; empty/duplicate ids, missing dependency, cycles, unknown agent |
 | `SchedulerTest` | DAG promotion, all four concurrency caps, priority, backoff, retry exhaustion, lease reclaim and expiry, duplicate completion, idempotency, cancellation, event cursor |
-| `HttpTest` | Health, submit/query/lease/heartbeat/complete/events, stale `409`, malformed `400/404`, cancellation, list endpoints |
+| `HttpTest` | Health, submit/query/lease/heartbeat/complete/events, stale `409`, malformed `400/404`, cancellation, list endpoints, and a partial request that does not block other clients |
+| `AsyncHttpTest` | Keep-alive reuse, request timeout enforcement, and stale timeout callbacks not poisoning the next request |
 | `TwoRunnerTest` | Runtime advertisement in runner registration; global cap across two in-process runners; one runner stops, its lease expires, the other takes over exactly once |
 | `RunnerSlotsTest` | `slots` jobs execute concurrently; the process runtime runs a job in a child process; stopping the runner terminates a running child; child job failures and a missing worker are reported without crashing the runner |
-| `SqliteStoreTest` | Flow/job/event/runner persistence across reopen, conditional lease operations, expired-lease reclaim, idempotency keys and a scheduler running on the SQLite store |
+| `RunnerResilienceTest` | Registration retries until the controller accepts, and a `404` lease response triggers re-registration |
+| `SqliteStoreTest` | Flow/job/event/runner persistence across reopen, conditional lease operations, expired-lease reclaim, idempotency keys, a scheduler on the SQLite store, and controller recovery after restart |
 
-44 hermetic tests by default; 49 with `-DTAKT_ENABLE_SQLITE=ON`.
+51 hermetic tests by default; 57 with `-DTAKT_ENABLE_SQLITE=ON`, 61 with
+`-DTAKT_WITH_CAPSULE=ON`, and 67 with both.
 
 ## Distribution readiness
 
@@ -312,17 +352,17 @@ Known limitations:
   deployment.
 - A child process that hangs while its lease is still being renewed is not
   killed; `Policy.wallSeconds` is recorded but not enforced yet.
-- The controller HTTP server handles one connection at a time, which is fine
-  for a small runner fleet but is a throughput limit today.
+- The controller still runs scheduling through one handler thread by design.
+  Raising `ServerOptions::handlerThreads` without an external serialization
+  layer would break the single-writer invariant.
 - No artifact resolution: URI strings are passed through untouched.
 - No parent/child job spawning yet, although `Job::parentJobId` and
   `Policy::maxChildren`/`maxDepth` are reserved.
 
 Planned order:
 
-1. Claude Code runtime adapter (headless JSON stream, container sandbox,
-   wall-clock and turn budgets).
-2. Codex CLI adapter (Apache-2.0).
-3. dsh adapter (experimental; JSON-RPC profile).
-4. Durable store and multi-controller/queue deployment.
+1. Durable, multi-controller/queue deployment with leader isolation.
+2. Wall-clock and turn-budget enforcement for long-running jobs.
+3. Artifact resolution and retention policy.
+4. Additional harness adapters on the Capsule side.
 5. Application integration against a pinned release.

@@ -1,13 +1,9 @@
 #pragma once
 
-#include <atomic>
-#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <string>
-#include <thread>
 
 #include "takt/agent/job.hpp"
 #include "takt/http/http.hpp"
@@ -83,30 +79,22 @@ public:
     Runner(const Runner&) = delete;
     Runner& operator=(const Runner&) = delete;
 
-    // Registers with the controller and starts the polling thread. Throws if
-    // registration cannot be completed.
+    // Starts the I/O thread and begins registration. Startup waits up to five
+    // seconds for the first successful registration, then returns; if the
+    // controller is unavailable, registration and polling keep retrying in the
+    // background until stop().
     void start();
     void stop();
-    bool running() const { return running_.load(); }
+    bool running() const;
     int activeJobs() const;
 
-    const std::string& id() const { return config_.id; }
+    const std::string& id() const { return id_; }
 
 private:
-    void loop();
-    void execute(const agent::Job& job);
-    void dispatch(const agent::Job& job);
-    void registerRunner();
-    void sleepInterruptible(int ms) const;
+    class Impl;
 
-    Config config_;
-    std::shared_ptr<Runtime> runtime_;
-    std::unique_ptr<http::HttpClient> http_;
-    std::thread thread_;
-    std::atomic<bool> running_{false};
-    mutable std::mutex activeMutex_;
-    std::condition_variable idleCv_;
-    int active_ = 0;
+    std::shared_ptr<Impl> impl_;
+    std::string id_;
 };
 
 } // namespace takt::runner

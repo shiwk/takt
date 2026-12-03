@@ -13,18 +13,23 @@ over a versioned HTTP contract.
 
 The current implementation is a working, hermetic prototype:
 
-- A modular-monolith controller (scheduler + in-memory or SQLite store + HTTP
-  server).
+- A modular-monolith controller (scheduler + in-memory or SQLite store + async
+  HTTP server).
 - Contract types: `Flow`, `Job`, `AgentSpec`, `Policy`, `Event`.
-- Stateless runners with lease heartbeats and reclaim, `slots` concurrent jobs,
-  each in its own worker process, and a fake runtime.
+- Stateless runners with async keep-alive control-plane I/O, lease heartbeats
+  and reclaim, `slots` concurrent jobs, each in its own worker process, and a
+  fake runtime.
+- Timeouts, exponential-backoff retries and recovery at every network boundary:
+  runner registration, lease polling, job heartbeats and completion reporting.
 - An optional single-controller SQLite `StateStore` adapter for crash-durable
-  flow, job, event and runner state (`-DTAKT_ENABLE_SQLITE=ON`).
+  flow, job, event and runner state (`-DTAKT_ENABLE_SQLITE=ON`); the controller
+  recovers its schedules from the store on restart.
 - An optional Capsule `AgentRuntime` adapter for the runner
   (`-DTAKT_WITH_CAPSULE=ON -DTAKT_CAPSULE_DIR=/path/to/capsule`).
-- 45 hermetic tests by default; 50 with SQLite, 55 with Capsule, and 60 with
-  both, covering contracts, scheduling, HTTP, runner concurrency, two-runner
-  failover, store recovery and the Capsule bridge.
+- 51 hermetic tests by default; 57 with SQLite, 61 with Capsule, and 67 with
+  both, covering contracts, scheduling, async HTTP, runner concurrency,
+  registration/lease recovery, two-runner failover, store recovery and the
+  Capsule bridge.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the architecture, contracts,
 API, scheduler invariants and limitations. See
@@ -35,7 +40,7 @@ API, scheduler invariants and limitations. See
 
 ```text
 agent/              contracts, validation, in-memory/SQLite stores, scheduler
-api/                HTTP server/client (Boost.Beast)
+api/                async HTTP server and keep-alive client (Boost.Beast)
 controller/         controller process and HTTP routes
 runner/             runner loop, runtime interface, fake and process runtimes,
                     takt_job_worker (one process per executing job)
@@ -58,6 +63,9 @@ SQLite profile additionally requires sqlite3 development headers.
 
 # Optional durable SQLite StateStore (requires sqlite3 development headers)
 ./scripts/build.sh -DTAKT_ENABLE_SQLITE=ON
+
+# Run with durable controller state
+/tmp/build/takt_controller --port 18080 --store sqlite --db /var/lib/takt/takt.db
 
 # Optional Capsule AgentRuntime adapter
 ./scripts/build.sh -DTAKT_WITH_CAPSULE=ON \

@@ -1,11 +1,22 @@
 #include "takt/runner/runner.hpp"
 
+#include <boost/asio/executor_work_guard.hpp>
+#include <boost/asio/io_context.hpp>
+#include <boost/asio/post.hpp>
+#include <boost/asio/steady_timer.hpp>
+#include <boost/beast/core/error.hpp>
 #include <rapidjson/document.h>
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <future>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -17,6 +28,9 @@
 
 namespace takt::runner {
 namespace {
+
+namespace asio = boost::asio;
+namespace beast = boost::beast;
 
 std::string quote(const std::string& value)
 {
@@ -30,79 +44,465 @@ std::string quote(const std::string& value)
     return std::string(buffer.GetString(), buffer.GetSize());
 }
 
-class LeaseKeeper {
+int backoffMs(int attempt, int baseMs, int maxMs)
+{
+    const int shift = std::min(attempt, 6);
+    return std::min(maxMs, baseMs * (1 << shift));
+}
+
+class JobSession : public std::enable_shared_from_this<JobSession> {
 public:
-    LeaseKeeper(http::HttpClient* client,
-                std::string jobId,
-                std::string runnerId,
-                int leaseSeconds,
-                std::atomic<bool>& lost)
-        : client_(client)
-        , jobId_(std::move(jobId))
-        , runnerId_(std::move(runnerId))
-        , intervalMs_(std::max(100, leaseSeconds * 1000 / 3))
-        , lost_(lost)
-        , thread_([this] { loop(); })
+    JobSession(asio::io_context& io,
+               const Runner::Config& config,
+               std::shared_ptr<Runtime> runtime,
+               agent::Job job,
+               std::function<void(const std::string&)> done,
+               std::atomic<bool>& runnerRunning)
+        : io_(io)
+        , config_(config)
+        , runtime_(std::move(runtime))
+        , job_(std::move(job))
+        , done_(std::move(done))
+        , runnerRunning_(runnerRunning)
+        , client_(io, config.host, config.port, 5000)
+        , heartbeatTimer_(io)
+        , retryTimer_(io)
+        , heartbeatIntervalMs_(std::max(200, config.leaseSeconds * 1000 / 3))
     {
     }
 
-    ~LeaseKeeper() { stop(); }
+    void start()
+    {
+        scheduleHeartbeat();
+        auto self = shared_from_this();
+        worker_ = std::thread([self]() {
+            const RuntimeResult result = self->runtime_->run(
+                self->job_, [self]() {
+                    return self->stopping_.load()
+                        || self->leaseLost_.load()
+                        || !self->runnerRunning_.load();
+                });
+            asio::post(self->io_, [self, result]() {
+                self->onRuntimeDone(result);
+            });
+        });
+    }
 
     void stop()
     {
-        if (stopping_.exchange(true))
+        if (stopping_.exchange(true)) {
+            if (worker_.joinable())
+                worker_.join();
+            finish();
             return;
-        if (thread_.joinable())
-            thread_.join();
+        }
+        heartbeatTimer_.cancel();
+        retryTimer_.cancel();
+        client_.stop();
+        if (worker_.joinable())
+            worker_.join();
+        finish();
     }
 
 private:
-    void loop()
+    void scheduleHeartbeat()
     {
-        while (!stopping_.load()) {
-            for (int slept = 0; slept < intervalMs_ && !stopping_.load(); slept += 20) {
-                const int slice = std::min(20, intervalMs_ - slept);
-                std::this_thread::sleep_for(std::chrono::milliseconds(slice));
-            }
-            if (stopping_.load())
-                break;
-
-            const auto result = client_->post(
-                "/v1/jobs/" + jobId_ + "/heartbeat",
-                "{\"runner_id\":" + quote(runnerId_) + "}");
-            if (!result.ok || result.status != 200) {
-                lost_.store(true);
-                break;
-            }
-        }
+        if (stopping_.load() || finished_.load() || leaseLost_.load())
+            return;
+        heartbeatTimer_.expires_after(
+            std::chrono::milliseconds(heartbeatIntervalMs_));
+        auto self = shared_from_this();
+        heartbeatTimer_.async_wait([self](beast::error_code error) {
+            if (!error)
+                self->heartbeat();
+        });
     }
 
-    http::HttpClient* client_;
-    std::string jobId_;
-    std::string runnerId_;
-    int intervalMs_;
-    std::atomic<bool>& lost_;
+    void heartbeat()
+    {
+        if (stopping_.load() || finished_.load() || leaseLost_.load())
+            return;
+        const std::string body =
+            "{\"runner_id\":" + quote(config_.id) + "}";
+        auto self = shared_from_this();
+        client_.post("/v1/jobs/" + job_.id + "/heartbeat", body,
+                     [self](http::AsyncHttpClient::Result result) {
+                         if (self->stopping_.load() || self->finished_.load())
+                             return;
+                         if (result.ok && result.status == 200) {
+                             self->heartbeatFailures_ = 0;
+                             self->scheduleHeartbeat();
+                             return;
+                         }
+                         if (result.ok && result.status == 409) {
+                             self->leaseLost_.store(true);
+                             return;
+                         }
+                         ++self->heartbeatFailures_;
+                         if (self->heartbeatFailures_ >= 3) {
+                             self->leaseLost_.store(true);
+                             return;
+                         }
+                         self->retryTimer_.expires_after(
+                             std::chrono::milliseconds(500));
+                         self->retryTimer_.async_wait(
+                             [self](beast::error_code error) {
+                                 if (!error)
+                                     self->heartbeat();
+                             });
+                     });
+    }
+
+    void onRuntimeDone(const RuntimeResult& result)
+    {
+        if (stopping_.load() || finished_.load())
+            return;
+        heartbeatTimer_.cancel();
+        if (leaseLost_.load()) {
+            finish();
+            return;
+        }
+
+        const std::string body =
+            "{\"runner_id\":" + quote(config_.id)
+            + ",\"success\":" + (result.success ? "true" : "false")
+            + ",\"result_uri\":" + quote(result.resultUri)
+            + ",\"error\":" + quote(result.error) + "}";
+        sendComplete(body, 0);
+    }
+
+    void sendComplete(const std::string& body, int attempt)
+    {
+        if (stopping_.load() || finished_.load())
+            return;
+        auto self = shared_from_this();
+        client_.post("/v1/jobs/" + job_.id + "/complete", body,
+                     [self, body, attempt](
+                         http::AsyncHttpClient::Result result) {
+                         if (self->stopping_.load() || self->finished_.load())
+                             return;
+                         if (result.ok
+                             && (result.status == 200 || result.status == 404
+                                 || result.status == 409)) {
+                             self->finish();
+                             return;
+                         }
+                         if (attempt < 5) {
+                             const int delay = backoffMs(attempt, 100, 5000);
+                             self->retryTimer_.expires_after(
+                                 std::chrono::milliseconds(delay));
+                             self->retryTimer_.async_wait(
+                                 [self, body, attempt](beast::error_code error) {
+                                     if (!error)
+                                         self->sendComplete(body, attempt + 1);
+                                 });
+                             return;
+                         }
+                         self->finish();
+                     });
+    }
+
+    void finish()
+    {
+        if (finished_.exchange(true))
+            return;
+        stopping_.store(true);
+        heartbeatTimer_.cancel();
+        retryTimer_.cancel();
+        client_.stop();
+        if (worker_.joinable()
+            && worker_.get_id() != std::this_thread::get_id())
+            worker_.join();
+        auto done = done_;
+        done_ = nullptr;
+        if (done)
+            done(job_.id);
+    }
+
+    asio::io_context& io_;
+    Runner::Config config_;
+    std::shared_ptr<Runtime> runtime_;
+    agent::Job job_;
+    std::function<void(const std::string&)> done_;
+    std::atomic<bool>& runnerRunning_;
+    http::AsyncHttpClient client_;
+    asio::steady_timer heartbeatTimer_;
+    asio::steady_timer retryTimer_;
+    std::thread worker_;
     std::atomic<bool> stopping_{false};
-    std::thread thread_;
+    std::atomic<bool> finished_{false};
+    std::atomic<bool> leaseLost_{false};
+    int heartbeatFailures_ = 0;
+    int heartbeatIntervalMs_;
 };
 
 } // namespace
 
+class Runner::Impl : public std::enable_shared_from_this<Runner::Impl> {
+public:
+    Impl(Config config, std::shared_ptr<Runtime> runtime)
+        : config_(std::move(config))
+        , runtime_(std::move(runtime))
+        , control_(std::make_shared<http::AsyncHttpClient>(
+              io_, config_.host, config_.port, 5000))
+        , pollTimer_(io_)
+        , registerTimer_(io_)
+    {
+        if (!runtime_)
+            throw std::invalid_argument("runner requires a runtime");
+    }
+
+    ~Impl() { stop(); }
+
+    void start()
+    {
+        if (stopped_.load())
+            throw std::runtime_error("runner cannot be restarted after stop");
+        if (running_.exchange(true))
+            return;
+
+        ioThread_ = std::thread([self = shared_from_this()]() { self->io_.run(); });
+        auto promise = std::make_shared<std::promise<void>>();
+        auto future = promise->get_future();
+        {
+            std::lock_guard<std::mutex> lock(startMutex_);
+            startPromise_ = promise;
+        }
+        asio::post(io_, [self = shared_from_this()]() {
+            self->registerRunner();
+        });
+
+        // Give the controller a short window to answer so startup is
+        // deterministic when both processes come up together.  A slow or
+        // absent controller is not fatal: the background retry loop keeps
+        // trying with bounded backoff until the runner is stopped.
+        if (future.wait_for(std::chrono::seconds(5)) == std::future_status::ready)
+            future.get();
+    }
+
+    void stop()
+    {
+        if (!running_.exchange(false))
+            return;
+        stopped_.store(true);
+        pollTimer_.cancel();
+        registerTimer_.cancel();
+        control_->stop();
+
+        // Stop the I/O loop before snapshotting jobs.  A lease response that is
+        // already in flight could otherwise dispatch a new job between the
+        // snapshot and the wait below, leaving it running forever.
+        io_.stop();
+        if (ioThread_.joinable())
+            ioThread_.join();
+
+        std::vector<std::shared_ptr<JobSession>> sessions;
+        {
+            std::lock_guard<std::mutex> lock(jobsMutex_);
+            for (const auto& entry : jobs_)
+                sessions.push_back(entry.second);
+            jobs_.clear();
+        }
+        for (const auto& session : sessions)
+            session->stop();
+
+        // Drain handlers queued before io_.stop().  Some of them hold the
+        // last reference to a JobSession; letting io_context destroy that
+        // session would run AsyncHttpClient::~AsyncHttpClient and post to an
+        // io_context that is already being torn down.
+        io_.restart();
+        while (io_.poll() > 0) {
+        }
+
+        std::unique_lock<std::mutex> lock(activeMutex_);
+        idleCv_.wait(lock, [this] { return active_ == 0; });
+    }
+
+    int activeJobs() const
+    {
+        std::lock_guard<std::mutex> lock(activeMutex_);
+        return active_;
+    }
+
+    bool running() const { return running_.load(); }
+    const std::string& id() const { return config_.id; }
+
+private:
+    void registerRunner()
+    {
+        if (!running_.load())
+            return;
+        const std::string body = "{\"id\":" + quote(config_.id)
+            + ",\"slots\":" + std::to_string(config_.slots)
+            + ",\"runtime\":" + quote(config_.runtime) + "}";
+        auto self = shared_from_this();
+        control_->post("/v1/runners/register", body,
+                       [self](http::AsyncHttpClient::Result result) {
+                           if (result.ok && result.status == 200) {
+                               self->registered_.store(true);
+                               self->registerAttempt_ = 0;
+                               std::shared_ptr<std::promise<void>> promise;
+                               {
+                                   std::lock_guard<std::mutex> lock(
+                                       self->startMutex_);
+                                   promise = self->startPromise_;
+                                   self->startPromise_.reset();
+                               }
+                               if (promise) {
+                                   try {
+                                       promise->set_value();
+                                   } catch (...) {
+                                   }
+                               }
+                               self->schedulePoll(0);
+                               return;
+                           }
+                           ++self->registerAttempt_;
+                           self->scheduleRegister(
+                               backoffMs(self->registerAttempt_, 50, 2000));
+                       });
+    }
+
+    void scheduleRegister(int delayMs)
+    {
+        if (!running_.load())
+            return;
+        registerTimer_.expires_after(std::chrono::milliseconds(delayMs));
+        auto self = shared_from_this();
+        registerTimer_.async_wait([self](beast::error_code error) {
+            if (!error)
+                self->registerRunner();
+        });
+    }
+
+    void schedulePoll(int delayMs)
+    {
+        if (!running_.load())
+            return;
+        pollTimer_.expires_after(std::chrono::milliseconds(delayMs));
+        auto self = shared_from_this();
+        pollTimer_.async_wait([self](beast::error_code error) {
+            if (!error)
+                self->pollLease();
+        });
+    }
+
+    void pollLease()
+    {
+        if (!running_.load() || !registered_.load())
+            return;
+
+        int freeSlots = 0;
+        {
+            std::lock_guard<std::mutex> lock(activeMutex_);
+            freeSlots = config_.slots - active_;
+        }
+        if (freeSlots <= 0) {
+            schedulePoll(config_.pollMs);
+            return;
+        }
+
+        const std::string body =
+            "{\"slots\":" + std::to_string(freeSlots) + "}";
+        auto self = shared_from_this();
+        control_->post("/v1/runners/" + config_.id + "/lease", body,
+                       [self](http::AsyncHttpClient::Result result) {
+                           if (!self->running_.load())
+                               return;
+                           if (result.status == 404) {
+                               // The controller restarted or lost this
+                               // registration.  Re-register before polling.
+                               self->registered_.store(false);
+                               self->scheduleRegister(0);
+                               return;
+                           }
+                           if (!result.ok || result.status != 200) {
+                               ++self->leaseFailures_;
+                               self->schedulePoll(
+                                   backoffMs(self->leaseFailures_, 50, 2000));
+                               return;
+                           }
+                           self->leaseFailures_ = 0;
+                           std::vector<agent::Job> jobs;
+                           try {
+                               const rapidjson::Document document =
+                                   agent::parseJsonObject(result.body);
+                               const auto it = document.FindMember("jobs");
+                               if (it != document.MemberEnd()
+                                   && it->value.IsArray()) {
+                                   for (const auto& value : it->value.GetArray())
+                                       jobs.push_back(agent::jobFromJson(value));
+                               }
+                           } catch (const std::exception&) {
+                               self->schedulePoll(self->config_.pollMs);
+                               return;
+                           }
+                           for (const auto& job : jobs)
+                               self->dispatch(job);
+                           self->schedulePoll(self->config_.pollMs);
+                       });
+    }
+
+    void dispatch(const agent::Job& job)
+    {
+        {
+            std::lock_guard<std::mutex> lock(activeMutex_);
+            if (active_ >= config_.slots)
+                return;
+            ++active_;
+        }
+        auto self = shared_from_this();
+        auto session = std::make_shared<JobSession>(
+            io_, config_, runtime_, job,
+            [self](const std::string& id) {
+                {
+                    std::lock_guard<std::mutex> lock(self->jobsMutex_);
+                    self->jobs_.erase(id);
+                }
+                {
+                    std::lock_guard<std::mutex> lock(self->activeMutex_);
+                    if (self->active_ > 0)
+                        --self->active_;
+                }
+                self->idleCv_.notify_all();
+            },
+            running_);
+        {
+            std::lock_guard<std::mutex> lock(jobsMutex_);
+            jobs_[job.id] = session;
+        }
+        session->start();
+    }
+
+    Config config_;
+    std::shared_ptr<Runtime> runtime_;
+    asio::io_context io_;
+    asio::executor_work_guard<asio::io_context::executor_type> work_ =
+        asio::make_work_guard(io_);
+    std::thread ioThread_;
+    std::shared_ptr<http::AsyncHttpClient> control_;
+    asio::steady_timer pollTimer_;
+    asio::steady_timer registerTimer_;
+    std::atomic<bool> running_{false};
+    std::atomic<bool> stopped_{false};
+    std::atomic<bool> registered_{false};
+    int registerAttempt_ = 0;
+    int leaseFailures_ = 0;
+    std::mutex startMutex_;
+    std::shared_ptr<std::promise<void>> startPromise_;
+    mutable std::mutex activeMutex_;
+    std::condition_variable idleCv_;
+    int active_ = 0;
+    std::mutex jobsMutex_;
+    std::map<std::string, std::shared_ptr<JobSession>> jobs_;
+};
+
 Runner::Runner(Config config, std::shared_ptr<Runtime> runtime)
-    : config_(std::move(config))
-    , runtime_(std::move(runtime))
 {
-    if (!runtime_)
-        throw std::invalid_argument("runner requires a runtime");
-    if (config_.id.empty())
-        config_.id = agent::newId("runner");
-    if (config_.slots < 1)
-        config_.slots = 1;
-    if (config_.leaseSeconds < 1)
-        config_.leaseSeconds = 1;
-    if (config_.pollMs < 1)
-        config_.pollMs = 1;
-    http_ = std::make_unique<http::HttpClient>(config_.host, config_.port, 5000);
+    if (config.id.empty())
+        config.id = agent::newId("runner");
+    id_ = config.id;
+    impl_ = std::make_shared<Impl>(std::move(config), std::move(runtime));
 }
 
 Runner::~Runner()
@@ -112,157 +512,22 @@ Runner::~Runner()
 
 void Runner::start()
 {
-    if (running_.exchange(true))
-        return;
-
-    try {
-        registerRunner();
-    } catch (...) {
-        running_.store(false);
-        throw;
-    }
-
-    thread_ = std::thread([this] { loop(); });
+    impl_->start();
 }
 
 void Runner::stop()
 {
-    if (!running_.exchange(false))
-        return;
-    if (thread_.joinable())
-        thread_.join();
+    impl_->stop();
+}
 
-    // Detached workers observe running_ == false through their abort callback.
-    // Wait for every one of them to leave before the runner is destroyed.
-    std::unique_lock<std::mutex> lock(activeMutex_);
-    idleCv_.wait(lock, [this] { return active_ == 0; });
+bool Runner::running() const
+{
+    return impl_->running();
 }
 
 int Runner::activeJobs() const
 {
-    std::lock_guard<std::mutex> lock(activeMutex_);
-    return active_;
-}
-
-void Runner::registerRunner()
-{
-    const std::string body = "{\"id\":" + quote(config_.id)
-        + ",\"slots\":" + std::to_string(config_.slots)
-        + ",\"runtime\":" + quote(config_.runtime) + "}";
-
-    std::string lastError;
-    for (int attempt = 0; attempt < 50 && running_.load(); ++attempt) {
-        const auto result = http_->post("/v1/runners/register", body);
-        if (result.ok && result.status == 200)
-            return;
-        lastError = result.ok ? "HTTP " + std::to_string(result.status) : result.error;
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-
-    throw std::runtime_error("runner registration failed: " + lastError);
-}
-
-void Runner::loop()
-{
-    while (running_.load()) {
-        int freeSlots = 0;
-        {
-            std::lock_guard<std::mutex> lock(activeMutex_);
-            freeSlots = config_.slots - active_;
-        }
-        if (freeSlots <= 0) {
-            sleepInterruptible(config_.pollMs);
-            continue;
-        }
-
-        const auto lease = http_->post(
-            "/v1/runners/" + config_.id + "/lease",
-            "{\"slots\":" + std::to_string(freeSlots) + "}");
-        if (!running_.load())
-            break;
-
-        if (!lease.ok || lease.status != 200) {
-            sleepInterruptible(config_.pollMs);
-            continue;
-        }
-
-        std::vector<agent::Job> jobs;
-        try {
-            const rapidjson::Document document = agent::parseJsonObject(lease.body);
-            const auto it = document.FindMember("jobs");
-            if (it != document.MemberEnd() && it->value.IsArray()) {
-                for (const auto& value : it->value.GetArray())
-                    jobs.push_back(agent::jobFromJson(value));
-            }
-        } catch (const std::exception&) {
-            sleepInterruptible(config_.pollMs);
-            continue;
-        }
-
-        if (jobs.empty()) {
-            sleepInterruptible(config_.pollMs);
-            continue;
-        }
-
-        for (const agent::Job& job : jobs) {
-            if (!running_.load())
-                break;
-            {
-                std::lock_guard<std::mutex> lock(activeMutex_);
-                if (active_ >= config_.slots)
-                    break;
-            }
-            dispatch(job);
-        }
-    }
-}
-
-void Runner::dispatch(const agent::Job& job)
-{
-    {
-        std::lock_guard<std::mutex> lock(activeMutex_);
-        ++active_;
-    }
-
-    std::thread([this, job] {
-        execute(job);
-        {
-            std::lock_guard<std::mutex> lock(activeMutex_);
-            --active_;
-            idleCv_.notify_all();
-        }
-    }).detach();
-}
-
-void Runner::execute(const agent::Job& job)
-{
-    std::atomic<bool> leaseLost{false};
-    LeaseKeeper keeper(http_.get(), job.id, config_.id, config_.leaseSeconds, leaseLost);
-
-    const auto aborted = [this, &leaseLost] {
-        return !running_.load() || leaseLost.load();
-    };
-    const RuntimeResult result = runtime_->run(job, aborted);
-    keeper.stop();
-
-    // A stopped runner must not report a result: the controller may already
-    // have reclaimed the lease and handed the job to another runner.
-    if (!running_.load() || leaseLost.load())
-        return;
-
-    const std::string body = "{\"runner_id\":" + quote(config_.id)
-        + ",\"success\":" + (result.success ? "true" : "false")
-        + ",\"result_uri\":" + quote(result.resultUri)
-        + ",\"error\":" + quote(result.error) + "}";
-    http_->post("/v1/jobs/" + job.id + "/complete", body);
-}
-
-void Runner::sleepInterruptible(int ms) const
-{
-    for (int slept = 0; slept < ms && running_.load(); slept += 10) {
-        const int slice = std::min(10, ms - slept);
-        std::this_thread::sleep_for(std::chrono::milliseconds(slice));
-    }
+    return impl_->activeJobs();
 }
 
 } // namespace takt::runner

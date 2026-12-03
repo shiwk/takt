@@ -2,6 +2,7 @@
 
 #include "takt/agent/scheduler.hpp"
 #include "takt/agent/sqlite_store.hpp"
+#include "takt/controller/controller.hpp"
 
 #include <unistd.h>
 
@@ -192,6 +193,51 @@ TEST_F(SqliteStoreTest, SchedulerCanUseSqliteStore)
     const auto stored = store->getFlow(flow.id);
     ASSERT_TRUE(stored.has_value());
     EXPECT_EQ(FlowStatus::Succeeded, stored->status);
+}
+
+} // namespace
+} // namespace takt::agent
+
+namespace takt::agent {
+namespace {
+
+TEST_F(SqliteStoreTest, ControllerRecoversFlowFromSqlite)
+{
+    auto store = std::make_shared<SqliteStateStore>(path_);
+    ASSERT_TRUE(store->ok());
+
+    takt::controller::Controller::Config config;
+    config.port = 0;
+    config.tickMs = 0;
+
+    std::string flowId;
+    {
+        takt::controller::Controller controller(
+            config, std::make_shared<ManualClock>(1000), store);
+        controller.start();
+
+        AgentSpec agent;
+        agent.id = "agent-1";
+        agent.runtime = "fake";
+        agent.model = "model";
+
+        FlowSpec spec;
+        spec.name = "recover-me";
+        spec.nodes.push_back(
+            FlowNode{"node-1", "agent-1", {}, "fake://input", 0, 0});
+        flowId = controller.scheduler().submitFlow(spec, {agent}).id;
+        controller.stop();
+    }
+
+    {
+        takt::controller::Controller controller(
+            config, std::make_shared<ManualClock>(2000), store);
+        controller.start();
+        const auto flow = controller.scheduler().getFlow(flowId);
+        ASSERT_TRUE(flow.has_value());
+        EXPECT_EQ("recover-me", flow->spec.name);
+        controller.stop();
+    }
 }
 
 } // namespace

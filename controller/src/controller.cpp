@@ -118,14 +118,18 @@ const RunnerInfo* findRunner(const std::vector<RunnerInfo>& runners, const std::
 
 } // namespace
 
-Controller::Controller(Config config, std::shared_ptr<agent::Clock> clock)
+Controller::Controller(Config config,
+                       std::shared_ptr<agent::Clock> clock,
+                       std::shared_ptr<agent::StateStore> store)
     : config_(config)
     , clock_(std::move(clock))
-    , store_(std::make_shared<agent::InMemoryStore>())
+    , store_(std::move(store))
     , registry_(std::make_shared<agent::AgentRegistry>())
 {
     if (!clock_)
         clock_ = std::make_shared<agent::SystemClock>();
+    if (!store_)
+        store_ = std::make_shared<agent::InMemoryStore>();
 
     agent::SchedulerConfig schedulerConfig;
     schedulerConfig.maxConcurrency = config_.maxConcurrency;

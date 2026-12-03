@@ -1,5 +1,9 @@
 #include <gtest/gtest.h>
 
+#include <boost/asio/connect.hpp>
+#include <boost/asio/io_context.hpp>
+#include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/write.hpp>
 #include <rapidjson/document.h>
 
 #include <memory>
@@ -119,6 +123,31 @@ TEST_F(HttpTest, HealthEndpointResponds)
     EXPECT_EQ(200, result.status);
     const auto document = agent::parseJsonObject(result.body);
     EXPECT_STREQ("ok", document["status"].GetString());
+}
+
+TEST_F(HttpTest, SlowPartialRequestDoesNotBlockOtherClients)
+{
+    namespace asio = boost::asio;
+    using tcp = asio::ip::tcp;
+
+    asio::io_context io;
+    tcp::resolver resolver(io);
+    tcp::socket slow(io);
+    asio::connect(slow, resolver.resolve("127.0.0.1", std::to_string(controller_->port())));
+
+    const std::string partial =
+        "POST /v1/flows HTTP/1.1\r\n"
+        "Host: 127.0.0.1\r\n"
+        "Content-Length: 100\r\n\r\n"
+        "{";
+    asio::write(slow, asio::buffer(partial));
+
+    const auto result = client_->get("/v1/health");
+    EXPECT_TRUE(result.ok) << result.error;
+    EXPECT_EQ(200, result.status);
+
+    boost::system::error_code ignored;
+    slow.close(ignored);
 }
 
 TEST_F(HttpTest, SubmitLeaseCompleteAndReadEvents)
