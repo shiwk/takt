@@ -34,6 +34,22 @@ public:
     }
 };
 
+class CapturingRuntime final : public capsule::sdk::AgentRuntime {
+public:
+    capsule::sdk::AgentResult run(const capsule::sdk::AgentSpec& spec,
+                                  const capsule::sdk::AgentTask&,
+                                  capsule::sdk::AgentContext&) override
+    {
+        lastSpec = spec;
+        capsule::sdk::AgentResult result;
+        result.ok = true;
+        result.output_json = "{}";
+        return result;
+    }
+
+    capsule::sdk::AgentSpec lastSpec;
+};
+
 takt::agent::Job makeJob()
 {
     takt::agent::Job job;
@@ -43,6 +59,14 @@ takt::agent::Job makeJob()
     job.agentSpecId = "agent-1";
     job.runtime = "fake";
     job.model = "model";
+    job.promptRef = "file:///prompts/job.md";
+    job.policy.sandbox = "workspace-write";
+    job.policy.network = "none";
+    job.policy.tools = {"read", "write"};
+    job.policy.maxTurns = 8;
+    job.policy.wallSeconds = 60;
+    job.policy.maxChildren = 1;
+    job.policy.maxDepth = 1;
     return job;
 }
 
@@ -62,6 +86,30 @@ TEST(TaktCapsuleRuntimeTest, MapsJobAndStoresResultArtifact)
     ASSERT_TRUE(artifacts->get("jobs/job-1/result.json", artifact));
     EXPECT_NE(std::string::npos, artifact.data.find("job-1"));
     EXPECT_EQ("application/json", artifact.content_type);
+}
+
+TEST(TaktCapsuleRuntimeTest, PropagatesAgentSpecAndPolicy)
+{
+    auto capturing = std::make_shared<CapturingRuntime>();
+    takt::runner::CapsuleRuntime runtime(capturing);
+
+    const auto result = runtime.run(makeJob(), []() { return false; });
+    ASSERT_TRUE(result.success) << result.error;
+
+    EXPECT_EQ("agent-1", capturing->lastSpec.id);
+    EXPECT_EQ("node-1", capturing->lastSpec.role);
+    EXPECT_EQ("file:///prompts/job.md", capturing->lastSpec.prompt_ref);
+    EXPECT_EQ("workspace-write", capturing->lastSpec.policy.sandbox);
+    EXPECT_EQ("none", capturing->lastSpec.policy.network);
+    ASSERT_EQ(2u, capturing->lastSpec.policy.tools.size());
+    EXPECT_EQ("read", capturing->lastSpec.policy.tools[0]);
+    EXPECT_EQ("write", capturing->lastSpec.policy.tools[1]);
+    EXPECT_EQ(8, capturing->lastSpec.policy.max_turns);
+    EXPECT_EQ(60, capturing->lastSpec.policy.wall_seconds);
+    EXPECT_EQ(1, capturing->lastSpec.policy.max_children);
+    EXPECT_EQ(1, capturing->lastSpec.policy.max_depth);
+    EXPECT_EQ(8, capturing->lastSpec.budget.max_steps);
+    EXPECT_EQ(60, capturing->lastSpec.budget.max_seconds);
 }
 
 TEST(TaktCapsuleRuntimeTest, PropagatesAgentFailure)

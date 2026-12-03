@@ -2,6 +2,7 @@
 
 #include <string>
 
+#include "takt/agent/policy.hpp"
 #include "takt/agent/status.hpp"
 #include "takt/agent/types.hpp"
 
@@ -18,6 +19,8 @@ struct Job {
     std::string agentSpecId;
     std::string runtime;
     std::string model;
+    std::string promptRef;
+    Policy policy;
     JobStatus status = JobStatus::Blocked;
     int priority = 0;
     int attempts = 0;

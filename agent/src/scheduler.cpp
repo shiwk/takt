@@ -139,6 +139,8 @@ Flow Scheduler::submitFlow(const FlowSpec& spec,
         job.agentSpecId = node.agentId;
         job.runtime = agent->runtime;
         job.model = agent->model;
+        job.promptRef = agent->promptRef;
+        job.policy = agent->policy;
         job.status = node.dependsOn.empty() ? JobStatus::Queued : JobStatus::Blocked;
         job.priority = node.priority;
         job.attempts = 0;

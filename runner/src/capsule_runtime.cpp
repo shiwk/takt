@@ -29,7 +29,20 @@ RuntimeResult CapsuleRuntime::run(const agent::Job& job, const AbortFn& aborted)
     spec.id = job.agentSpecId.empty() ? job.id : job.agentSpecId;
     spec.role = job.nodeId;
     spec.task_type = job.runtime.empty() ? "agent" : job.runtime;
+    spec.prompt_ref = job.promptRef;
+    spec.policy.sandbox = job.policy.sandbox;
+    spec.policy.network = job.policy.network;
+    spec.policy.tools = job.policy.tools;
+    spec.policy.max_turns = job.policy.maxTurns;
+    spec.policy.wall_seconds = job.policy.wallSeconds;
+    spec.policy.max_children = job.policy.maxChildren;
+    spec.policy.max_depth = job.policy.maxDepth;
+    spec.tools = job.policy.tools;
     spec.budget = budget_;
+    if (job.policy.maxTurns > 0)
+        spec.budget.max_steps = job.policy.maxTurns;
+    if (job.policy.wallSeconds > 0)
+        spec.budget.max_seconds = job.policy.wallSeconds;
 
     capsule::sdk::AgentTask task;
     task.goal = job.nodeId;

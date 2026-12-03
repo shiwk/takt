@@ -180,6 +180,11 @@ void writeJob(rapidjson::Value& object, const Job& job, Allocator& allocator)
     addString(object, "agent_spec_id", job.agentSpecId, allocator);
     addString(object, "runtime", job.runtime, allocator);
     addString(object, "model", job.model, allocator);
+    addString(object, "prompt_ref", job.promptRef, allocator);
+    rapidjson::Value policy(rapidjson::kObjectType);
+    writePolicy(policy, job.policy, allocator);
+    rapidjson::Value policyName("policy", allocator);
+    object.AddMember(policyName, policy, allocator);
     addString(object, "status", jobStatusName(job.status), allocator);
     addInt(object, "priority", job.priority, allocator);
     addInt(object, "attempts", job.attempts, allocator);
@@ -210,6 +215,9 @@ Job readJob(const rapidjson::Value& value)
     job.agentSpecId = readString(value, "agent_spec_id");
     job.runtime = readString(value, "runtime");
     job.model = readString(value, "model");
+    job.promptRef = readString(value, "prompt_ref");
+    if (const rapidjson::Value* policy = member(value, "policy"))
+        job.policy = readPolicy(*policy);
     const std::string status = readString(value, "status", "blocked");
     const auto parsed = jobStatusFromName(status);
     if (!parsed)

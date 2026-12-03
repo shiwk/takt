@@ -75,14 +75,13 @@ Both scripts default to `/tmp/build`; set `BUILD_DIR` to override.
 When `TAKT_WITH_CAPSULE=ON`, `runner/src/capsule_runtime.cpp` provides
 `CapsuleRuntime`, a `takt::runner::Runtime` backed by a
 `capsule::sdk::AgentRuntime`. It maps the whole Takt job to Capsule's
-`AgentTask`, passes the abort callback as the cancellation signal, and stores a
+`AgentTask`, carries `prompt_ref` and the full `Policy` into Capsule's
+`AgentSpec`, passes the abort callback as the cancellation signal, and stores a
 successful `AgentResult.output_json` in the configured Capsule
 `ArtifactStore` as `jobs/<job-id>/result.json`.
 
 The runner CLI still defaults to `ProcessRuntime`; selecting Capsule from the
-CLI is the next wiring step. Takt's `Job` currently does not carry the full
-`AgentSpec` policy, so the first bridge uses a default Capsule `Budget` (the
-policy propagation gap is tracked separately).
+CLI is the next wiring step.
 
 ## Running the demo
 
