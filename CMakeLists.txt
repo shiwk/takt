@@ -75,6 +75,7 @@ target_include_directories(takt_runner PUBLIC runner/include)
 target_link_libraries(takt_runner PUBLIC takt_agent takt_http)
 if(TAKT_WITH_CAPSULE)
     target_link_libraries(takt_runner PUBLIC capsule)
+    target_compile_definitions(takt_runner PUBLIC TAKT_HAS_CAPSULE=1)
 endif()
 target_compile_options(takt_runner PRIVATE -Wall -Wextra -Wpedantic)
 

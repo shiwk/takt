@@ -1,14 +1,22 @@
 #include "takt/runner/process_runtime.hpp"
 #include "takt/runner/runner.hpp"
 
+#ifdef TAKT_HAS_CAPSULE
+#include "capsule/artifact.hpp"
+#include "capsule/process_agent_runtime.hpp"
+#include "takt/runner/capsule_runtime.hpp"
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <csignal>
 #include <cstdint>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -42,9 +50,14 @@ void printUsage()
         << "  --slots <n>                lease slots per poll\n"
         << "  --lease-seconds <n>        job heartbeat lease\n"
         << "  --poll-ms <n>              idle poll interval\n"
-        << "  --runtime <name>           advertised runtime name (default fake)\n"
-        << "  --worker <path>            job worker executable (default next to\n"
-        << "                             this binary as takt_job_worker)\n";
+        << "  --runtime <name>           process (default), fake, or capsule\n"
+        << "  --worker <path>            process worker executable (default next to\n"
+        << "                             this binary as takt_job_worker)\n"
+        << "  --capsule-worker <path>    stdin/stdout harness for capsule mode\n"
+        << "  --capsule-arg <arg>        extra capsule worker argument (repeatable)\n"
+        << "  --capsule-timeout <n>      capsule worker timeout seconds (default 300)\n"
+        << "  --capsule-artifact-dir <p> capsule result directory\n"
+        << "                             (default /tmp/takt-capsule-artifacts)\n";
 }
 
 } // namespace
@@ -53,6 +66,10 @@ int main(int argc, char** argv)
 {
     takt::runner::Runner::Config config;
     std::string workerPath;
+    std::string capsuleWorker;
+    std::vector<std::string> capsuleArgs;
+    int capsuleTimeout = 300;
+    std::string capsuleArtifactDir = "/tmp/takt-capsule-artifacts";
 
     try {
         for (int i = 1; i < argc; ++i) {
@@ -82,6 +99,14 @@ int main(int argc, char** argv)
                 config.runtime = next("--runtime");
             } else if (argument == "--worker") {
                 workerPath = next("--worker");
+            } else if (argument == "--capsule-worker") {
+                capsuleWorker = next("--capsule-worker");
+            } else if (argument == "--capsule-arg") {
+                capsuleArgs.push_back(next("--capsule-arg"));
+            } else if (argument == "--capsule-timeout") {
+                capsuleTimeout = parseInt(next("--capsule-timeout"), "--capsule-timeout");
+            } else if (argument == "--capsule-artifact-dir") {
+                capsuleArtifactDir = next("--capsule-artifact-dir");
             } else if (argument == "--help" || argument == "-h") {
                 printUsage();
                 return 0;
@@ -105,11 +130,37 @@ int main(int argc, char** argv)
     std::signal(SIGTERM, handleSignal);
 
     try {
-        takt::runner::ProcessRuntimeConfig runtimeConfig;
-        runtimeConfig.executable = workerPath.empty()
-            ? takt::runner::defaultJobWorkerPath()
-            : workerPath;
-        auto runtime = std::make_shared<takt::runner::ProcessRuntime>(runtimeConfig);
+        std::shared_ptr<takt::runner::Runtime> runtime;
+        if (config.runtime == "capsule") {
+#ifdef TAKT_HAS_CAPSULE
+            if (capsuleWorker.empty())
+                throw std::invalid_argument("--capsule-worker is required for --runtime capsule");
+            capsule::sdk::ProcessSpec spec;
+            spec.executable = capsuleWorker;
+            spec.args = capsuleArgs;
+            spec.timeout_seconds = capsuleTimeout;
+            spec.env_allowlist = {"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL"};
+            auto artifacts = std::make_shared<capsule::sdk::FilesystemArtifactStore>(
+                capsuleArtifactDir);
+            if (!artifacts->ok())
+                throw std::runtime_error(
+                    "cannot create capsule artifact directory: " + capsuleArtifactDir);
+            runtime = std::make_shared<takt::runner::CapsuleRuntime>(
+                std::make_shared<capsule::sdk::ProcessAgentRuntime>(spec),
+                artifacts);
+#else
+            throw std::invalid_argument(
+                "this runner was built without Capsule support");
+#endif
+        } else if (config.runtime == "fake") {
+            runtime = std::make_shared<takt::runner::FakeRuntime>();
+        } else {
+            takt::runner::ProcessRuntimeConfig runtimeConfig;
+            runtimeConfig.executable = workerPath.empty()
+                ? takt::runner::defaultJobWorkerPath()
+                : workerPath;
+            runtime = std::make_shared<takt::runner::ProcessRuntime>(runtimeConfig);
+        }
         takt::runner::Runner runner(config, runtime);
         runner.start();
         std::cout << "takt runner " << runner.id() << " polling "

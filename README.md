@@ -80,8 +80,20 @@ When `TAKT_WITH_CAPSULE=ON`, `runner/src/capsule_runtime.cpp` provides
 successful `AgentResult.output_json` in the configured Capsule
 `ArtifactStore` as `jobs/<job-id>/result.json`.
 
-The runner CLI still defaults to `ProcessRuntime`; selecting Capsule from the
-CLI is the next wiring step.
+The runner CLI now selects the runtime with `--runtime`:
+
+```bash
+# stdin/stdout harness worker; the worker receives the Takt job JSON on stdin
+./takt_runner_app --controller-port 18080 \
+  --runtime capsule \
+  --capsule-worker /path/to/harness-adapter \
+  --capsule-artifact-dir /var/lib/takt/artifacts
+```
+
+`--runtime process` is the default. `--runtime fake` uses the in-process fake
+runtime. A Capsule worker must read the job JSON from stdin and write the
+agent output JSON to stdout; Capsule stores that output as
+`jobs/<job-id>/result.json`.
 
 ## Running the demo
 

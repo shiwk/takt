@@ -74,7 +74,7 @@ public:
         int pollMs = 50;
         // Advertised to the controller so it can observe which harness this
         // runner can execute. The scheduler does not route on it yet.
-        std::string runtime = "fake";
+        std::string runtime = "process";
     };
 
     Runner(Config config, std::shared_ptr<Runtime> runtime);
