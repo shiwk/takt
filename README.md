@@ -86,7 +86,7 @@ The runner CLI now selects the runtime with `--runtime`:
 # stdin/stdout harness worker; the worker receives the Takt job JSON on stdin
 ./takt_runner_app --controller-port 18080 \
   --runtime capsule \
-  --capsule-worker /path/to/harness-adapter \
+  --capsule-worker /path/to/capsule/adapters/claude_code/claude_worker.py \
   --capsule-artifact-dir /var/lib/takt/artifacts
 ```
 
@@ -94,6 +94,11 @@ The runner CLI now selects the runtime with `--runtime`:
 runtime. A Capsule worker must read the job JSON from stdin and write the
 agent output JSON to stdout; Capsule stores that output as
 `jobs/<job-id>/result.json`.
+
+The Capsule repository ships `adapters/claude_code/claude_worker.py` as a real
+Claude Code harness worker. It uses the operator's existing Claude Code
+login/token plan and never reads credentials. Test the protocol without a
+billable model call with `CAPSULE_CLAUDE_DRY_RUN=1`.
 
 ## Running the demo
 
