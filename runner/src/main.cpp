@@ -140,7 +140,9 @@ int main(int argc, char** argv)
             spec.args = capsuleArgs;
             spec.timeout_seconds = capsuleTimeout;
             spec.env_allowlist = {"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL",
-                                  "CAPSULE_CLAUDE_DRY_RUN", "CAPSULE_CLAUDE_BIN"};
+                                  "CAPSULE_CLAUDE_DRY_RUN", "CAPSULE_CLAUDE_BIN",
+                                  "CAPSULE_CODEX_DRY_RUN", "CAPSULE_CODEX_BIN",
+                                  "CAPSULE_CODEX_CWD"};
             auto artifacts = std::make_shared<capsule::sdk::FilesystemArtifactStore>(
                 capsuleArtifactDir);
             if (!artifacts->ok())
