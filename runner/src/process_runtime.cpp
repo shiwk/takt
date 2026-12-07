@@ -196,6 +196,10 @@ RuntimeResult ProcessRuntime::run(const agent::Job& job, const AbortFn& aborted)
     int status = 0;
     bool reaped = false;
     bool abortedFlag = false;
+    bool timedOut = false;
+    const int wallSeconds = job.policy.wallSeconds;
+    const auto wallDeadline = std::chrono::steady_clock::now()
+        + std::chrono::seconds(wallSeconds > 0 ? wallSeconds : 0);
     for (;;) {
         const pid_t waited = waitpid(pid, &status, WNOHANG);
         if (waited == pid) {
@@ -214,6 +218,12 @@ RuntimeResult ProcessRuntime::run(const agent::Job& job, const AbortFn& aborted)
             reaped = true;
             break;
         }
+        if (wallSeconds > 0 && std::chrono::steady_clock::now() >= wallDeadline) {
+            timedOut = true;
+            terminateChild(pid, config_.terminateGraceMs);
+            reaped = true;
+            break;
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(config_.pollMs));
     }
 
@@ -224,6 +234,11 @@ RuntimeResult ProcessRuntime::run(const agent::Job& job, const AbortFn& aborted)
 
     if (abortedFlag) {
         failure.error = "aborted";
+        return failure;
+    }
+    if (timedOut) {
+        failure.error = "wall clock exceeded after "
+            + std::to_string(wallSeconds) + "s";
         return failure;
     }
 

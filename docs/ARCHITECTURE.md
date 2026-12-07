@@ -308,11 +308,12 @@ or environment variables.
 | `AsyncHttpTest` | Empty-host loopback binding, keep-alive reuse, request timeout enforcement, and stale timeout callbacks not poisoning the next request |
 | `TwoRunnerTest` | Runtime advertisement in runner registration; global cap across two in-process runners; one runner stops, its lease expires, the other takes over exactly once |
 | `RunnerSlotsTest` | `slots` jobs execute concurrently; the process runtime runs a job in a child process; stopping the runner terminates a running child; child job failures and a missing worker are reported without crashing the runner |
+| `ProcessRuntimeTest` | `Policy.wallSeconds` terminates a hanging worker directly and through a submitted flow, then reports the wall-clock limit |
 | `RunnerResilienceTest` | Empty-host loopback resolution, registration retries until the controller accepts, and a `404` lease response triggers re-registration |
 | `SqliteStoreTest` | Flow/job/event/runner persistence across reopen, conditional lease operations, expired-lease reclaim, idempotency keys, a scheduler on the SQLite store, and controller recovery after restart |
 
-53 hermetic tests by default; 59 with `-DTAKT_ENABLE_SQLITE=ON`, 63 with
-`-DTAKT_WITH_CAPSULE=ON`, and 69 with both.
+55 hermetic tests by default; 61 with `-DTAKT_ENABLE_SQLITE=ON`, 65 with
+`-DTAKT_WITH_CAPSULE=ON`, and 71 with both.
 
 ## Distribution readiness
 
@@ -352,8 +353,9 @@ Known limitations:
   responsibility.
 - One scheduler mutex; fine for a single controller, not for a multi-controller
   deployment.
-- A child process that hangs while its lease is still being renewed is not
-  killed; `Policy.wallSeconds` is recorded but not enforced yet.
+- The built-in `ProcessRuntime` enforces `Policy.wallSeconds`. A custom
+  in-process runtime that ignores the abort callback can still outlive its
+  lease.
 - The controller still runs scheduling through one handler thread by design.
   Raising `ServerOptions::handlerThreads` without an external serialization
   layer would break the single-writer invariant.
@@ -364,7 +366,7 @@ Known limitations:
 Planned order:
 
 1. Durable, multi-controller/queue deployment with leader isolation.
-2. Wall-clock and turn-budget enforcement for long-running jobs.
+2. Turn-budget enforcement inside harness adapters.
 3. Artifact resolution and retention policy.
 4. Additional harness adapters on the Capsule side.
 5. Application integration against a pinned release.

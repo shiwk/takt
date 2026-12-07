@@ -102,8 +102,13 @@ protected:
 
     std::string submit(const agent::FlowSpec& spec)
     {
+        return submit(spec, workerAgent());
+    }
+
+    std::string submit(const agent::FlowSpec& spec, const agent::AgentSpec& agent)
+    {
         const std::string body = "{\"flow\":" + agent::toJson(spec)
-            + ",\"agents\":[" + agent::toJson(workerAgent()) + "]}";
+            + ",\"agents\":[" + agent::toJson(agent) + "]}";
         const auto result = client_->post("/v1/flows", body);
         EXPECT_TRUE(result.ok) << result.error;
         EXPECT_EQ(201, result.status) << result.body;
@@ -219,6 +224,59 @@ TEST_F(RunnerSlotsTest, ProcessRuntimeReportsAChildJobFailure)
     ASSERT_EQ(1u, jobs.size());
     EXPECT_EQ(agent::JobStatus::Failed, jobs[0].status);
     EXPECT_EQ("fake failure", jobs[0].error);
+}
+
+TEST(ProcessRuntimeTest, EnforcesPolicyWallSeconds)
+{
+    runner::ProcessRuntimeConfig config;
+    config.executable = TAKT_JOB_WORKER_PATH;
+    config.pollMs = 10;
+    config.terminateGraceMs = 200;
+    runner::ProcessRuntime runtime(config);
+
+    agent::Job job;
+    job.id = "job-wall";
+    job.flowId = "flow-wall";
+    job.nodeId = "node-wall";
+    job.runtime = "fake";
+    job.model = "model";
+    job.inputUri = "fake://sleep/5000";
+    job.policy.wallSeconds = 1;
+
+    const auto started = std::chrono::steady_clock::now();
+    const runner::RuntimeResult result = runtime.run(job, [] { return false; });
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started);
+
+    EXPECT_FALSE(result.success);
+    EXPECT_NE(std::string::npos, result.error.find("wall clock exceeded"));
+    EXPECT_LT(elapsed.count(), 4000);
+}
+
+TEST_F(RunnerSlotsTest, FlowPolicyWallSecondsStopsTheJob)
+{
+    startProcessRunner(1, TAKT_JOB_WORKER_PATH);
+
+    agent::AgentSpec agent = workerAgent();
+    agent.policy.wallSeconds = 1;
+
+    agent::FlowSpec spec;
+    spec.name = "process-wall";
+    spec.nodes = {workerNode("only", "fake://sleep/5000", 1)};
+
+    const auto started = std::chrono::steady_clock::now();
+    const std::string flowId = submit(spec, agent);
+    ASSERT_FALSE(flowId.empty());
+    ASSERT_TRUE(waitForFlow(flowId, "failed"))
+        << "final status: " << flowStatus(flowId);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started);
+
+    const auto jobs = controller_->scheduler().listJobs(flowId);
+    ASSERT_EQ(1u, jobs.size());
+    EXPECT_EQ(agent::JobStatus::Failed, jobs[0].status);
+    EXPECT_NE(std::string::npos, jobs[0].error.find("wall clock exceeded"));
+    EXPECT_LT(elapsed.count(), 5000);
 }
 
 TEST_F(RunnerSlotsTest, StopTerminatesARunningWorkerProcess)

@@ -26,10 +26,10 @@ The current implementation is a working, hermetic prototype:
   recovers its schedules from the store on restart.
 - An optional Capsule `AgentRuntime` adapter for the runner
   (`-DTAKT_WITH_CAPSULE=ON -DTAKT_CAPSULE_DIR=/path/to/capsule`).
-- 53 hermetic tests by default; 59 with SQLite, 63 with Capsule, and 69 with
+- 55 hermetic tests by default; 61 with SQLite, 65 with Capsule, and 71 with
   both, covering contracts, scheduling, async HTTP, runner concurrency,
-  registration/lease recovery, two-runner failover, store recovery and the
-  Capsule bridge.
+  registration/lease recovery, wall-clock termination, two-runner failover,
+  store recovery and the Capsule bridge.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the architecture, contracts,
 API, scheduler invariants and limitations. See
