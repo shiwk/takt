@@ -19,17 +19,6 @@
 #include <vector>
 
 namespace takt::http {
-
-std::string loopbackHost()
-{
-    return boost::asio::ip::address_v4::loopback().to_string();
-}
-
-std::string userAgent()
-{
-    return "takt/" TAKT_VERSION;
-}
-
 namespace {
 
 namespace asio = boost::asio;

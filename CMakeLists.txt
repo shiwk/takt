@@ -56,6 +56,7 @@ endif()
 
 add_library(takt_http
     api/src/http_client.cpp
+    api/src/http_identity.cpp
     api/src/async_http_client.cpp
     api/src/http_server.cpp)
 target_include_directories(takt_http PUBLIC api/include)
@@ -63,12 +64,16 @@ target_link_libraries(takt_http PUBLIC Boost::headers Threads::Threads)
 target_compile_definitions(takt_http PRIVATE TAKT_VERSION="${PROJECT_VERSION}")
 target_compile_options(takt_http PRIVATE -Wall -Wextra -Wpedantic)
 
+add_subdirectory(sdk)
+
 set(TAKT_RUNNER_SOURCES
     runner/src/fake_runtime.cpp
     runner/src/process_runtime.cpp
     runner/src/runner.cpp)
 if(TAKT_WITH_CAPSULE)
-    list(APPEND TAKT_RUNNER_SOURCES runner/src/capsule_runtime.cpp)
+    list(APPEND TAKT_RUNNER_SOURCES
+        runner/src/capsule_runtime.cpp
+        runner/src/controller_artifact_store.cpp)
 endif()
 
 add_library(takt_runner ${TAKT_RUNNER_SOURCES})
@@ -109,11 +114,15 @@ if(TAKT_BUILD_TESTS)
     set(TAKT_TEST_SOURCES
         test/unit/test_contracts.cpp
         test/unit/test_scheduler.cpp
+        test/unit/test_client.cpp
         test/integration/test_http.cpp
         test/integration/test_async_http.cpp
         test/integration/test_two_runners.cpp
         test/integration/test_runner_slots.cpp
         test/integration/test_runner_resilience.cpp)
+    if(TAKT_WITH_CAPSULE)
+        list(APPEND TAKT_TEST_SOURCES test/integration/test_artifacts.cpp)
+    endif()
     if(TAKT_ENABLE_SQLITE)
         list(APPEND TAKT_TEST_SOURCES test/unit/test_sqlite_store.cpp)
     endif()
@@ -123,7 +132,7 @@ if(TAKT_BUILD_TESTS)
 
     add_executable(takt_tests ${TAKT_TEST_SOURCES})
     target_link_libraries(takt_tests
-        PRIVATE takt_agent takt_http takt_runner takt_controller_lib
+        PRIVATE takt_agent takt_http takt_client takt_runner takt_controller_lib
                 gtest_main)
     if(TAKT_ENABLE_SQLITE)
         target_link_libraries(takt_tests PRIVATE takt_store_sqlite)

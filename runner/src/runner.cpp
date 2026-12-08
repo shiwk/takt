@@ -13,6 +13,8 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <filesystem>
+#include <fstream>
 #include <future>
 #include <map>
 #include <memory>
@@ -20,11 +22,13 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
 #include "takt/agent/json.hpp"
 #include "takt/agent/types.hpp"
+#include "takt/http/http.hpp"
 
 namespace takt::runner {
 namespace {
@@ -48,6 +52,77 @@ int backoffMs(int attempt, int baseMs, int maxMs)
 {
     const int shift = std::min(attempt, 6);
     return std::min(maxMs, baseMs * (1 << shift));
+}
+
+bool artifactKey(const std::string& uri, std::string& key)
+{
+    static const std::string PREFIX = "artifact://";
+    if (uri.rfind(PREFIX, 0) != 0)
+        return false;
+    key = uri.substr(PREFIX.size());
+    return !key.empty() && key.front() != '/'
+        && key.find("..") == std::string::npos
+        && key.find('\\') == std::string::npos;
+}
+
+bool resolvePromptArtifact(const Runner::Config& config,
+                           const agent::Job& job,
+                           agent::Job& resolved,
+                           std::string& temporaryPath,
+                           std::string& error)
+{
+    resolved = job;
+    temporaryPath.clear();
+    if (job.promptRef.rfind("artifact://", 0) != 0)
+        return true;
+
+    std::string key;
+    if (!artifactKey(job.promptRef, key)) {
+        error = "invalid prompt artifact uri";
+        return false;
+    }
+    http::HttpClient client(config.host, config.port, 10000);
+    const auto result = client.get("/v1/artifacts/" + key);
+    if (!result.ok || result.status != 200) {
+        error = result.error.empty()
+            ? "cannot download prompt artifact"
+            : "cannot download prompt artifact: " + result.error;
+        return false;
+    }
+
+    std::error_code filesystemError;
+    const auto directory =
+        std::filesystem::temp_directory_path(filesystemError);
+    if (filesystemError) {
+        error = "cannot find temporary directory";
+        return false;
+    }
+    std::string pattern = (directory / "takt-prompt-XXXXXX").string();
+    std::vector<char> buffer(pattern.begin(), pattern.end());
+    buffer.push_back('\0');
+    const int fd = ::mkstemp(buffer.data());
+    if (fd < 0) {
+        error = "cannot create prompt temporary file";
+        return false;
+    }
+    temporaryPath = buffer.data();
+
+    std::size_t written = 0;
+    while (written < result.body.size()) {
+        const ssize_t count = ::write(
+            fd, result.body.data() + written, result.body.size() - written);
+        if (count <= 0) {
+            ::close(fd);
+            std::filesystem::remove(temporaryPath, filesystemError);
+            temporaryPath.clear();
+            error = "cannot write prompt temporary file";
+            return false;
+        }
+        written += static_cast<std::size_t>(count);
+    }
+    ::close(fd);
+    resolved.promptRef = "file://" + temporaryPath;
+    return true;
 }
 
 class JobSession : public std::enable_shared_from_this<JobSession> {
@@ -76,12 +151,32 @@ public:
         scheduleHeartbeat();
         auto self = shared_from_this();
         worker_ = std::thread([self]() {
-            const RuntimeResult result = self->runtime_->run(
-                self->job_, [self]() {
-                    return self->stopping_.load()
-                        || self->leaseLost_.load()
-                        || !self->runnerRunning_.load();
-                });
+            agent::Job resolved;
+            std::string temporaryPrompt;
+            std::string resolveError;
+            RuntimeResult result;
+            if (!resolvePromptArtifact(
+                    self->config_, self->job_, resolved, temporaryPrompt,
+                    resolveError)) {
+                result.error = resolveError;
+            } else {
+                try {
+                    result = self->runtime_->run(
+                        resolved, [self]() {
+                            return self->stopping_.load()
+                                || self->leaseLost_.load()
+                                || !self->runnerRunning_.load();
+                        });
+                } catch (const std::exception& error) {
+                    result = {false, {}, std::string("runtime failed: ") + error.what()};
+                } catch (...) {
+                    result = {false, {}, "runtime failed"};
+                }
+            }
+            if (!temporaryPrompt.empty()) {
+                std::error_code ignored;
+                std::filesystem::remove(temporaryPrompt, ignored);
+            }
             asio::post(self->io_, [self, result]() {
                 self->onRuntimeDone(result);
             });

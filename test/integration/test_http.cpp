@@ -6,9 +6,11 @@
 #include <boost/asio/write.hpp>
 #include <rapidjson/document.h>
 
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 #include "takt/agent/json.hpp"
@@ -30,6 +32,9 @@ protected:
         config.tickMs = 0;
         config.maxAttempts = 2;
         config.retryBackoffMs = 10;
+        config.artifactDir = "/tmp/takt_http_artifacts_"
+            + std::to_string(static_cast<long long>(getpid()));
+        std::filesystem::remove_all(config.artifactDir);
 
         clock_ = std::make_shared<agent::ManualClock>(1700000000000LL);
         controller_ = std::make_unique<controller::Controller>(config, clock_);
@@ -41,6 +46,8 @@ protected:
     {
         if (controller_)
             controller_->stop();
+        std::filesystem::remove_all("/tmp/takt_http_artifacts_"
+            + std::to_string(static_cast<long long>(getpid())));
     }
 
     std::string flowBody() const
@@ -123,6 +130,26 @@ TEST_F(HttpTest, HealthEndpointResponds)
     EXPECT_EQ(200, result.status);
     const auto document = agent::parseJsonObject(result.body);
     EXPECT_STREQ("ok", document["status"].GetString());
+}
+
+TEST_F(HttpTest, ArtifactUploadAndDownload)
+{
+    const auto upload = client_->request(
+        "PUT", "/v1/artifacts/inputs/energy.md", "prompt-body");
+    ASSERT_TRUE(upload.ok) << upload.error;
+    EXPECT_EQ(200, upload.status);
+    EXPECT_NE(std::string::npos, upload.body.find("artifact://inputs/energy.md"));
+
+    const auto download = client_->get("/v1/artifacts/inputs/energy.md");
+    ASSERT_TRUE(download.ok) << download.error;
+    EXPECT_EQ(200, download.status);
+    EXPECT_EQ("prompt-body", download.body);
+
+    const auto missing = client_->get("/v1/artifacts/inputs/missing.md");
+    EXPECT_EQ(404, missing.status);
+
+    const auto escape = client_->get("/v1/artifacts/../secret");
+    EXPECT_EQ(400, escape.status);
 }
 
 TEST_F(HttpTest, SlowPartialRequestDoesNotBlockOtherClients)

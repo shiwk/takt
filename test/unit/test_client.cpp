@@ -1,0 +1,156 @@
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <map>
+#include <mutex>
+#include <string>
+
+#include "takt/client.hpp"
+#include "takt/http/http.hpp"
+
+namespace {
+
+using takt::http::HttpServer;
+using takt::http::Request;
+using takt::http::Response;
+
+takt::sdk::ClientConfig configFor(std::uint16_t port)
+{
+    takt::sdk::ClientConfig config;
+    config.host = "127.0.0.1";
+    config.port = port;
+    config.agentId = "report-writer";
+    config.runtime = "capsule";
+    config.model = "model-x";
+    config.sandbox = "read-only";
+    config.network = "none";
+    config.tools = "Read,Write";
+    config.maxTurns = 2;
+    config.wallSeconds = 30;
+    config.pollMs = 1;
+    config.flowTimeoutSeconds = 2;
+    return config;
+}
+
+TEST(TaktClientTest, BuildsFlowWithPromptAndPolicy)
+{
+    const std::string body = takt::sdk::Client::buildFlow(
+        "sector-report", "artifact://inputs/energy.md",
+        configFor(18080), "round/sector");
+
+    EXPECT_NE(std::string::npos, body.find("\"idempotency_key\":\"round/sector\""));
+    EXPECT_NE(std::string::npos, body.find("\"name\":\"sector-report\""));
+    EXPECT_NE(std::string::npos, body.find("\"agent_id\":\"report-writer\""));
+    EXPECT_NE(std::string::npos, body.find("\"prompt_ref\":\"artifact://inputs/energy.md\""));
+    EXPECT_NE(std::string::npos, body.find("\"max_turns\":2"));
+    EXPECT_NE(std::string::npos, body.find("\"wall_seconds\":30"));
+    EXPECT_NE(std::string::npos, body.find("\"tools\":[\"Read\",\"Write\"]"));
+}
+
+TEST(TaktClientTest, SubmitsWaitsAndTransfersArtifacts)
+{
+    std::atomic<int> polls{0};
+    std::mutex artifactsMutex;
+    std::map<std::string, std::string> artifacts;
+
+    HttpServer server(
+        "127.0.0.1", 0,
+        [&polls, &artifactsMutex, &artifacts](const Request& request) {
+            if (request.target == "/v1/flows" && request.method == "POST") {
+                return Response{201, "{\"id\":\"flow-1\"}",
+                                "application/json", true};
+            }
+            if (request.target == "/v1/flows/flow-1" && request.method == "GET") {
+                if (++polls == 1)
+                    return Response{200, "{\"flow\":{\"status\":\"queued\"},\"jobs\":[]}",
+                                    "application/json", true};
+                return Response{
+                    200,
+                    "{\"flow\":{\"status\":\"succeeded\"},\"jobs\":["
+                    "{\"status\":\"succeeded\","
+                    "\"result_uri\":\"artifact://jobs/job-1/result.json\"}]}",
+                    "application/json",
+                    true};
+            }
+            if (request.target.rfind("/v1/artifacts/", 0) == 0) {
+                const std::string key = request.target.substr(14);
+                if (request.method == "PUT") {
+                    std::lock_guard<std::mutex> lock(artifactsMutex);
+                    artifacts[key] = request.body;
+                    return Response{200, "{\"uri\":\"artifact://" + key + "\"}",
+                                    "application/json", true};
+                }
+                std::lock_guard<std::mutex> lock(artifactsMutex);
+                const auto it = artifacts.find(key);
+                if (it == artifacts.end())
+                    return Response{404, "{}", "application/json", true};
+                return Response{200, it->second, "application/octet-stream", true};
+            }
+            return Response{404, "{}", "application/json", true};
+        });
+    server.start();
+
+    takt::sdk::Client client(configFor(server.port()));
+    const takt::sdk::HttpResult uploaded =
+        client.putArtifact("inputs/energy.md", "PROMPT");
+    ASSERT_TRUE(uploaded.ok) << uploaded.error;
+
+    const takt::sdk::FlowResult submitted =
+        client.submit("sector-report", "artifact://inputs/energy.md");
+    ASSERT_TRUE(submitted.ok) << submitted.error;
+    EXPECT_EQ("flow-1", submitted.flowId);
+
+    const takt::sdk::FlowResult finished = client.wait(submitted.flowId);
+    ASSERT_TRUE(finished.ok) << finished.error;
+    EXPECT_EQ("succeeded", finished.status);
+    EXPECT_EQ("artifact://jobs/job-1/result.json", finished.resultUri);
+
+    const std::string key =
+        takt::sdk::Client::artifactKey(finished.resultUri);
+    EXPECT_EQ("jobs/job-1/result.json", key);
+    const takt::sdk::HttpResult stored =
+        client.putArtifact(key, "{\"output\":\"report\"}");
+    ASSERT_TRUE(stored.ok) << stored.error;
+    const takt::sdk::HttpResult artifact = client.getArtifact(key);
+    ASSERT_TRUE(artifact.ok) << artifact.error;
+    EXPECT_EQ("report", takt::sdk::Client::extractOutput(artifact.body));
+
+    server.stop();
+}
+
+TEST(TaktClientTest, ReportsFailedFlowError)
+{
+    HttpServer server(
+        "127.0.0.1", 0,
+        [](const Request&) {
+            return Response{
+                200,
+                "{\"flow\":{\"status\":\"failed\"},\"jobs\":["
+                "{\"status\":\"failed\",\"error\":\"wall clock exceeded\"}]}",
+                "application/json",
+                true};
+        });
+    server.start();
+
+    takt::sdk::Client client(configFor(server.port()));
+    const takt::sdk::FlowResult result = client.wait("flow-1");
+    EXPECT_FALSE(result.ok);
+    EXPECT_EQ("failed", result.status);
+    EXPECT_EQ("wall clock exceeded", result.error);
+    server.stop();
+}
+
+TEST(TaktClientTest, ExtractsOutputAndArtifactKey)
+{
+    EXPECT_EQ("jobs/job-1/result.json",
+              takt::sdk::Client::artifactKey(
+                  "artifact://jobs/job-1/result.json"));
+    EXPECT_EQ("", takt::sdk::Client::artifactKey(
+                      "capsule://jobs/job-1/result.json"));
+    EXPECT_EQ("markdown",
+              takt::sdk::Client::extractOutput(
+                  "{\"output\":\"markdown\",\"summary\":\"ok\"}"));
+    EXPECT_EQ("", takt::sdk::Client::extractOutput("not-json"));
+}
+
+} // namespace

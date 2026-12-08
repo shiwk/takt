@@ -30,7 +30,8 @@ Out of scope for the current implementation:
 
 - Harness-specific code inside Takt. Claude Code and Codex adapters live in
   Capsule and reach Takt through the Capsule `AgentRuntime` bridge.
-- A distributed state store, message queue or artifact store.
+- A distributed state store, message queue or object-store artifact backend.
+  The controller provides a local artifact API today.
 - Authentication, TLS, multi-host discovery.
 - Windows support.
 
@@ -185,6 +186,8 @@ bind another interface. All responses are JSON.
 | `POST` | `/v1/runners/{id}/lease` | `{"slots":N}`; returns `{"jobs":[...]}` |
 | `POST` | `/v1/jobs/{id}/heartbeat` | `{"runner_id":"..."}`; extends the job lease |
 | `POST` | `/v1/jobs/{id}/complete` | `{"runner_id":"...","success":true,"result_uri":"...","error":"..."}` |
+| `PUT` | `/v1/artifacts/{key}` | Raw artifact bytes; returns `{"uri":"artifact://key"}` |
+| `GET` | `/v1/artifacts/{key}` | Raw artifact bytes |
 
 Malformed JSON, missing required fields and invalid values return `400`.
 Unknown flows, jobs and runners return `404`. Stale leases, duplicate
@@ -221,6 +224,12 @@ runner thread blocks on a socket.
   state, jobs, event log and runner registrations survive a restart. A new
   controller reconstructs its schedules from the store; expired leases are
   reclaimed by the normal scheduler path.
+- **Artifacts.** With `--artifact-dir <path>`, the controller owns durable
+  artifact storage. Runners upload Capsule results through the artifact API and
+  download `artifact://` prompts to a private temporary file before execution.
+  Agents never receive object-store credentials. The backend is a filesystem
+  directory today; the HTTP artifact contract is the seam for an object-store
+  adapter.
 
 ## Runners and runtimes
 
@@ -304,16 +313,17 @@ or environment variables.
 | --- | --- |
 | `ContractsTest` | JSON round-trips for policy, agent, job, flow, event and submit request; malformed input; empty/duplicate ids, missing dependency, cycles, unknown agent |
 | `SchedulerTest` | DAG promotion, all four concurrency caps, priority, backoff, retry exhaustion, lease reclaim and expiry, duplicate completion, idempotency, cancellation, event cursor |
-| `HttpTest` | Health, submit/query/lease/heartbeat/complete/events, stale `409`, malformed `400/404`, cancellation, list endpoints, and a partial request that does not block other clients |
+| `HttpTest` | Health, submit/query/lease/heartbeat/complete/events, stale `409`, malformed `400/404`, cancellation, list endpoints, artifact upload/download and path traversal rejection, and a partial request that does not block other clients |
 | `AsyncHttpTest` | Empty-host loopback binding, keep-alive reuse, request timeout enforcement, and stale timeout callbacks not poisoning the next request |
 | `TwoRunnerTest` | Runtime advertisement in runner registration; global cap across two in-process runners; one runner stops, its lease expires, the other takes over exactly once |
 | `RunnerSlotsTest` | `slots` jobs execute concurrently; the process runtime runs a job in a child process; stopping the runner terminates a running child; child job failures and a missing worker are reported without crashing the runner |
 | `ProcessRuntimeTest` | `Policy.wallSeconds` terminates a hanging worker directly and through a submitted flow, then reports the wall-clock limit |
 | `RunnerResilienceTest` | Empty-host loopback resolution, registration retries until the controller accepts, and a `404` lease response triggers re-registration |
+| `ArtifactIntegrationTest` | Controller artifact round-trip and runner materialization of an `artifact://` prompt before execution |
 | `SqliteStoreTest` | Flow/job/event/runner persistence across reopen, conditional lease operations, expired-lease reclaim, idempotency keys, a scheduler on the SQLite store, and controller recovery after restart |
 
-55 hermetic tests by default; 61 with `-DTAKT_ENABLE_SQLITE=ON`, 65 with
-`-DTAKT_WITH_CAPSULE=ON`, and 71 with both.
+56 hermetic tests by default; 62 with `-DTAKT_ENABLE_SQLITE=ON`, 68 with
+`-DTAKT_WITH_CAPSULE=ON`, and 74 with both.
 
 ## Distribution readiness
 
@@ -359,7 +369,8 @@ Known limitations:
 - The controller still runs scheduling through one handler thread by design.
   Raising `ServerOptions::handlerThreads` without an external serialization
   layer would break the single-writer invariant.
-- No artifact resolution: URI strings are passed through untouched.
+- Artifact storage is a controller-local directory. It is durable only when the
+  operator mounts a persistent volume; an object-store backend is not built in.
 - No parent/child job spawning yet, although `Job::parentJobId` and
   `Policy::maxChildren`/`maxDepth` are reserved.
 

@@ -7,7 +7,11 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <stdexcept>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -107,6 +111,31 @@ std::string eventsArray(const std::vector<agent::Event>& events)
     return body;
 }
 
+bool artifactKey(const std::vector<std::string>& segments, std::string& key)
+{
+    key.clear();
+    for (std::size_t i = 2; i < segments.size(); ++i) {
+        const std::string& segment = segments[i];
+        if (segment.empty() || segment == "." || segment == "..")
+            return false;
+        if (segment.find('\\') != std::string::npos)
+            return false;
+        if (!key.empty())
+            key += '/';
+        key += segment;
+    }
+    return !key.empty();
+}
+
+std::string artifactPath(const std::string& root, const std::string& key)
+{
+    if (root.empty() || key.empty())
+        return {};
+    if (root.back() == '/')
+        return root + key;
+    return root + "/" + key;
+}
+
 const RunnerInfo* findRunner(const std::vector<RunnerInfo>& runners, const std::string& id)
 {
     for (const RunnerInfo& runner : runners) {
@@ -142,10 +171,22 @@ Controller::Controller(Config config,
 
     scheduler_ = std::make_shared<agent::Scheduler>(
         store_, registry_, schedulerConfig, clock_);
+
+    if (!config_.artifactDir.empty()) {
+        std::error_code error;
+        std::filesystem::create_directories(config_.artifactDir, error);
+        if (error || !std::filesystem::is_directory(config_.artifactDir))
+            throw std::runtime_error(
+                "cannot create artifact directory: " + config_.artifactDir);
+    }
+
+    http::ServerOptions serverOptions;
+    serverOptions.maxBodyBytes = config_.maxBodyBytes;
     server_ = std::make_unique<http::HttpServer>(
         config_.host,
         config_.port,
-        [this](const http::Request& request) { return handle(request); });
+        [this](const http::Request& request) { return handle(request); },
+        serverOptions);
 }
 
 Controller::~Controller()
@@ -200,6 +241,57 @@ http::Response Controller::handle(const http::Request& request)
     try {
         const auto target = splitTarget(request.target);
         const std::vector<std::string> segments = splitPath(target.first);
+
+        if (segments.size() >= 3 && segments[0] == "v1"
+            && segments[1] == "artifacts") {
+            std::string key;
+            if (!artifactKey(segments, key))
+                return errorResponse(400, "invalid artifact key");
+            if (config_.artifactDir.empty())
+                return errorResponse(503, "artifact storage is disabled");
+            const std::string path = artifactPath(config_.artifactDir, key);
+
+            if (request.method == "PUT") {
+                std::error_code error;
+                std::filesystem::create_directories(
+                    std::filesystem::path(path).parent_path(), error);
+                if (error)
+                    return errorResponse(500, "cannot create artifact directory");
+
+                const std::string temporary = path + ".tmp." + agent::newId("upload");
+                {
+                    std::ofstream output(
+                        temporary, std::ios::binary | std::ios::trunc);
+                    if (!output)
+                        return errorResponse(500, "cannot open artifact");
+                    output.write(request.body.data(),
+                                 static_cast<std::streamsize>(request.body.size()));
+                    if (!output) {
+                        std::filesystem::remove(temporary, error);
+                        return errorResponse(500, "cannot write artifact");
+                    }
+                }
+                std::filesystem::rename(temporary, path, error);
+                if (error) {
+                    std::filesystem::remove(temporary, error);
+                    return errorResponse(500, "cannot commit artifact");
+                }
+                return jsonResponse(
+                    200, "{\"uri\":" + quote("artifact://" + key) + "}");
+            }
+
+            if (request.method == "GET") {
+                std::ifstream input(path, std::ios::binary);
+                if (!input)
+                    return errorResponse(404, "artifact not found");
+                const std::string body(
+                    (std::istreambuf_iterator<char>(input)),
+                    std::istreambuf_iterator<char>());
+                return {200, body, "application/octet-stream", true};
+            }
+
+            return errorResponse(405, "method not allowed");
+        }
 
         if (segments.size() == 2 && segments[0] == "v1" && segments[1] == "health"
             && request.method == "GET") {

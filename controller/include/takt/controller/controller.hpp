@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -31,6 +32,11 @@ public:
         int maxBackoffMs = 60000;
         std::map<std::string, int> runtimeCaps;
         std::map<std::string, int> modelCaps;
+        // Empty disables the artifact API.
+        std::string artifactDir;
+        // Uploads larger than this are rejected by the HTTP parser. Reports
+        // and prompts are small; keep the default bounded.
+        std::size_t maxBodyBytes = 8 * 1024 * 1024;
     };
 
     explicit Controller(Config config,

@@ -6,6 +6,7 @@
 #include "capsule/process_agent_runtime.hpp"
 #include "capsule/sandbox.hpp"
 #include "takt/runner/capsule_runtime.hpp"
+#include "takt/runner/controller_artifact_store.hpp"
 #endif
 
 #include <atomic>
@@ -67,7 +68,8 @@ void printUsage()
         << "  --capsule-worker <path>    stdin/stdout harness for capsule mode\n"
         << "  --capsule-arg <arg>        extra capsule worker argument (repeatable)\n"
         << "  --capsule-timeout <n>      capsule worker timeout seconds (default 300)\n"
-        << "  --capsule-artifact-dir <p> capsule result directory\n"
+        << "  --artifact-store <kind>    controller (default) or filesystem\n"
+        << "  --capsule-artifact-dir <p> filesystem artifact root\n"
         << "                             (default: system temp directory)\n"
         << "  --capsule-sandbox <mode>   host (default) or docker\n"
         << "  --capsule-image <image>    container image for docker mode\n"
@@ -120,6 +122,7 @@ int main(int argc, char** argv)
     std::vector<std::string> capsuleArgs;
     int capsuleTimeout = 300;
     std::string capsuleArtifactDir = defaultCapsuleArtifactDir();
+    std::string artifactStore = "controller";
     std::string capsuleSandbox = "host";
     std::string capsuleImage;
     std::vector<std::string> capsuleMounts;
@@ -165,6 +168,11 @@ int main(int argc, char** argv)
                 capsuleTimeout = parseInt(next("--capsule-timeout"), "--capsule-timeout");
             } else if (argument == "--capsule-artifact-dir") {
                 capsuleArtifactDir = next("--capsule-artifact-dir");
+            } else if (argument == "--artifact-store") {
+                artifactStore = next("--artifact-store");
+                if (artifactStore != "controller" && artifactStore != "filesystem")
+                    throw std::invalid_argument(
+                        "--artifact-store must be controller or filesystem");
             } else if (argument == "--capsule-sandbox") {
                 capsuleSandbox = next("--capsule-sandbox");
                 if (capsuleSandbox != "host" && capsuleSandbox != "docker")
@@ -246,11 +254,21 @@ int main(int argc, char** argv)
                 spec.env_allowlist = envAllowlist;
             }
 
-            auto artifacts = std::make_shared<capsule::sdk::FilesystemArtifactStore>(
-                capsuleArtifactDir);
-            if (!artifacts->ok())
-                throw std::runtime_error(
-                    "cannot create capsule artifact directory: " + capsuleArtifactDir);
+            std::shared_ptr<capsule::sdk::ArtifactStore> artifacts;
+            if (artifactStore == "controller") {
+                artifacts =
+                    std::make_shared<takt::runner::ControllerArtifactStore>(
+                        config.host, config.port);
+            } else {
+                auto filesystem =
+                    std::make_shared<capsule::sdk::FilesystemArtifactStore>(
+                        capsuleArtifactDir);
+                if (!filesystem->ok())
+                    throw std::runtime_error(
+                        "cannot create capsule artifact directory: "
+                        + capsuleArtifactDir);
+                artifacts = filesystem;
+            }
             runtime = std::make_shared<takt::runner::CapsuleRuntime>(
                 std::make_shared<capsule::sdk::ProcessAgentRuntime>(spec),
                 artifacts);

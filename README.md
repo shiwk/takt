@@ -26,7 +26,7 @@ The current implementation is a working, hermetic prototype:
   recovers its schedules from the store on restart.
 - An optional Capsule `AgentRuntime` adapter for the runner
   (`-DTAKT_WITH_CAPSULE=ON -DTAKT_CAPSULE_DIR=/path/to/capsule`).
-- 55 hermetic tests by default; 61 with SQLite, 65 with Capsule, and 71 with
+- 56 hermetic tests by default; 62 with SQLite, 68 with Capsule, and 74 with
   both, covering contracts, scheduling, async HTTP, runner concurrency,
   registration/lease recovery, wall-clock termination, two-runner failover,
   store recovery and the Capsule bridge.
@@ -65,7 +65,8 @@ SQLite profile additionally requires sqlite3 development headers.
 ./scripts/build.sh -DTAKT_ENABLE_SQLITE=ON
 
 # Run with durable controller state
-/tmp/build/takt_controller --port 18080 --store sqlite --db /var/lib/takt/takt.db
+/tmp/build/takt_controller --port 18080 --store sqlite --db /var/lib/takt/takt.db \
+  --artifact-dir /var/lib/takt/artifacts
 
 # Optional Capsule AgentRuntime adapter
 ./scripts/build.sh -DTAKT_WITH_CAPSULE=ON \
@@ -84,6 +85,13 @@ When `TAKT_WITH_CAPSULE=ON`, `runner/src/capsule_runtime.cpp` provides
 successful `AgentResult.output_json` in the configured Capsule
 `ArtifactStore` as `jobs/<job-id>/result.json`.
 
+The default artifact store is the controller: the runner uploads results to
+the controller's `/v1/artifacts/...` API, and `artifact://` input prompts are
+downloaded before execution. Start the controller with
+`--artifact-dir <path>` to enable it. Use
+`--artifact-store filesystem --capsule-artifact-dir <path>` only for local
+debugging.
+
 The runner CLI now selects the runtime with `--runtime`:
 
 ```bash
@@ -91,7 +99,6 @@ The runner CLI now selects the runtime with `--runtime`:
 ./takt_runner_app --controller-port 18080 \
   --runtime capsule \
   --capsule-worker /path/to/capsule/adapters/claude_code/claude_worker.py \
-  --capsule-artifact-dir /var/lib/takt/artifacts
 ```
 
 `--runtime process` is the default. `--runtime fake` uses the in-process fake
@@ -114,7 +121,6 @@ Capsule also provides a Docker container sandbox:
   --capsule-worker /path/inside/container/worker \
   --capsule-mount /host/capsule:/capsule:ro \
   --capsule-container-workdir /workspace \
-  --capsule-artifact-dir /var/lib/takt/artifacts
 ```
 
 Docker mode uses `--network none`, a read-only root filesystem, tmpfs `/tmp`,

@@ -61,7 +61,9 @@ void printUsage()
         << "  --runtime-cap <name=n>     per-runtime concurrency cap (repeatable)\n"
         << "  --model-cap <name=n>       per-model concurrency cap (repeatable)\n"
         << "  --store <memory|sqlite>    state store (default memory)\n"
-        << "  --db <path>                SQLite state path\n";
+        << "  --db <path>                SQLite state path\n"
+        << "  --artifact-dir <path>      artifact storage root (enables artifact API)\n"
+        << "  --max-body-bytes <n>       request body limit (default 8388608)\n";
 }
 
 } // namespace
@@ -108,6 +110,13 @@ int main(int argc, char** argv)
                     throw std::invalid_argument("--store must be memory or sqlite");
             } else if (argument == "--db") {
                 dbPath = next("--db");
+            } else if (argument == "--artifact-dir") {
+                config.artifactDir = next("--artifact-dir");
+            } else if (argument == "--max-body-bytes") {
+                const int limit = parseInt(next("--max-body-bytes"), "--max-body-bytes");
+                if (limit < 1)
+                    throw std::invalid_argument("--max-body-bytes must be positive");
+                config.maxBodyBytes = static_cast<std::size_t>(limit);
             } else if (argument == "--help" || argument == "-h") {
                 printUsage();
                 return 0;
