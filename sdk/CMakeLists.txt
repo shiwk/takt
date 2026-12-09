@@ -21,6 +21,7 @@ if(TARGET takt_http)
 else()
     target_sources(takt_client PRIVATE
         ../api/src/http_client.cpp
+        ../api/src/async_http_client.cpp
         ../api/src/http_identity.cpp)
     target_link_libraries(takt_client PUBLIC Boost::headers Threads::Threads)
 endif()

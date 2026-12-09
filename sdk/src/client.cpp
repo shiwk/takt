@@ -1,5 +1,6 @@
 #include "takt/client.hpp"
 
+#include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/address_v4.hpp>
 #include <rapidjson/document.h>
 #include <rapidjson/stringbuffer.h>
@@ -86,17 +87,23 @@ namespace takt
                                const std::string &path,
                                const std::string &body)
     {
-        http::HttpClient client(
-            config_.host, config_.port, config_.requestTimeoutSeconds * 1000);
-        const http::HttpClient::Result response =
-            client.request(method, path, body);
+        boost::asio::io_context io;
+        http::AsyncHttpClient client(
+            io, config_.host, config_.port,
+            config_.requestTimeoutSeconds * 1000, false);
         HttpResult result;
-        result.status = response.status;
-        result.body = response.body;
-        result.error = response.error;
-        result.ok = response.ok && response.status >= 200 && response.status < 300;
-        if (!result.ok && result.error.empty())
-            result.error = "HTTP " + std::to_string(response.status);
+        client.request(
+            method, path, body,
+            [&result](http::AsyncHttpClient::Result response) {
+                result.status = response.status;
+                result.body = response.body;
+                result.error = response.error;
+                result.ok = response.ok && response.status >= 200
+                    && response.status < 300;
+                if (!result.ok && result.error.empty())
+                    result.error = "HTTP " + std::to_string(response.status);
+            });
+        io.run();
         return result;
     }
 

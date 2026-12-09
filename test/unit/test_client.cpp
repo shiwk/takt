@@ -1,9 +1,11 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <chrono>
 #include <map>
 #include <mutex>
 #include <string>
+#include <thread>
 
 #include "takt/client.hpp"
 #include "takt/http/http.hpp"
@@ -154,6 +156,27 @@ TEST(TaktClientTest, ArtifactUploadRejectsHttpErrors)
         client.putArtifact("inputs/prompt.md", "PROMPT");
     EXPECT_FALSE(result.ok);
     EXPECT_EQ(503, result.status);
+    server.stop();
+}
+
+TEST(TaktClientTest, RequestTimeoutBoundsSlowResponse)
+{
+    HttpServer server(
+        "127.0.0.1", 0,
+        [](const Request&) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+            return Response{200, "{}", "application/json", true};
+        });
+    server.start();
+    takt::sdk::ClientConfig config = configFor(server.port());
+    config.requestTimeoutSeconds = 1;
+    takt::sdk::Client client(config);
+    const auto started = std::chrono::steady_clock::now();
+    const auto result = client.get("/v1/health");
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started);
+    EXPECT_FALSE(result.ok);
+    EXPECT_LT(elapsed.count(), 2000);
     server.stop();
 }
 

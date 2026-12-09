@@ -323,8 +323,8 @@ or environment variables.
 | `ArtifactIntegrationTest` | Controller artifact round-trip and runner materialization of an `artifact://` prompt before execution |
 | `SqliteStoreTest` | Flow/job/event/runner persistence across reopen, conditional lease operations, expired-lease reclaim, idempotency keys, a scheduler on the SQLite store, and controller recovery after restart |
 
-61 hermetic tests by default; 67 with `-DTAKT_ENABLE_SQLITE=ON`, 73 with
-`-DTAKT_WITH_CAPSULE=ON`, and 79 with both.
+62 hermetic tests by default; 68 with `-DTAKT_ENABLE_SQLITE=ON`, 74 with
+`-DTAKT_WITH_CAPSULE=ON`, and 80 with both.
 
 ## Distribution readiness
 
