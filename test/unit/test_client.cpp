@@ -140,6 +140,23 @@ TEST(TaktClientTest, ReportsFailedFlowError)
     server.stop();
 }
 
+TEST(TaktClientTest, ArtifactUploadRejectsHttpErrors)
+{
+    HttpServer server(
+        "127.0.0.1", 0,
+        [](const Request&) {
+            return Response{503, "{\"error\":\"artifact storage is disabled\"}",
+                            "application/json", true};
+        });
+    server.start();
+    takt::sdk::Client client(configFor(server.port()));
+    const takt::sdk::HttpResult result =
+        client.putArtifact("inputs/prompt.md", "PROMPT");
+    EXPECT_FALSE(result.ok);
+    EXPECT_EQ(503, result.status);
+    server.stop();
+}
+
 TEST(TaktClientTest, ExtractsOutputAndArtifactKey)
 {
     EXPECT_EQ("jobs/job-1/result.json",

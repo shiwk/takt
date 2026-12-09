@@ -311,6 +311,7 @@ or environment variables.
 
 | Suite | Coverage |
 | --- | --- |
+| `TaktClientTest` | Flow construction, submit/wait, failure propagation and artifact upload/download through the SDK client |
 | `ContractsTest` | JSON round-trips for policy, agent, job, flow, event and submit request; malformed input; empty/duplicate ids, missing dependency, cycles, unknown agent |
 | `SchedulerTest` | DAG promotion, all four concurrency caps, priority, backoff, retry exhaustion, lease reclaim and expiry, duplicate completion, idempotency, cancellation, event cursor |
 | `HttpTest` | Health, submit/query/lease/heartbeat/complete/events, stale `409`, malformed `400/404`, cancellation, list endpoints, artifact upload/download and path traversal rejection, and a partial request that does not block other clients |
@@ -322,8 +323,8 @@ or environment variables.
 | `ArtifactIntegrationTest` | Controller artifact round-trip and runner materialization of an `artifact://` prompt before execution |
 | `SqliteStoreTest` | Flow/job/event/runner persistence across reopen, conditional lease operations, expired-lease reclaim, idempotency keys, a scheduler on the SQLite store, and controller recovery after restart |
 
-56 hermetic tests by default; 62 with `-DTAKT_ENABLE_SQLITE=ON`, 68 with
-`-DTAKT_WITH_CAPSULE=ON`, and 74 with both.
+61 hermetic tests by default; 67 with `-DTAKT_ENABLE_SQLITE=ON`, 73 with
+`-DTAKT_WITH_CAPSULE=ON`, and 79 with both.
 
 ## Distribution readiness
 

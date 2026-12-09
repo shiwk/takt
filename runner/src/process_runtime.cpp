@@ -104,7 +104,7 @@ std::string exitDescription(int status)
 // its exit status because the job is already being aborted.
 void terminateChild(pid_t pid, int graceMs)
 {
-    kill(pid, SIGTERM);
+    kill(-pid, SIGTERM);
 
     constexpr int stepMs = 50;
     for (int waited = 0; waited < graceMs; waited += stepMs) {
@@ -117,7 +117,7 @@ void terminateChild(pid_t pid, int graceMs)
         std::this_thread::sleep_for(std::chrono::milliseconds(stepMs));
     }
 
-    kill(pid, SIGKILL);
+    kill(-pid, SIGKILL);
     int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
     }
@@ -175,6 +175,11 @@ RuntimeResult ProcessRuntime::run(const agent::Job& job, const AbortFn& aborted)
         envp.push_back(entry.data());
     envp.push_back(nullptr);
 
+    posix_spawnattr_t attributes;
+    posix_spawnattr_init(&attributes);
+    posix_spawnattr_setpgroup(&attributes, 0);
+    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
+
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
     posix_spawn_file_actions_addopen(
@@ -184,8 +189,9 @@ RuntimeResult ProcessRuntime::run(const agent::Job& job, const AbortFn& aborted)
 
     pid_t pid = 0;
     const int spawnResult = posix_spawn(
-        &pid, config_.executable.c_str(), &actions, nullptr, argv.data(), envp.data());
+        &pid, config_.executable.c_str(), &actions, &attributes, argv.data(), envp.data());
     posix_spawn_file_actions_destroy(&actions);
+    posix_spawnattr_destroy(&attributes);
 
     if (spawnResult != 0) {
         failure.error = "cannot start job worker: "

@@ -26,7 +26,9 @@ The current implementation is a working, hermetic prototype:
   recovers its schedules from the store on restart.
 - An optional Capsule `AgentRuntime` adapter for the runner
   (`-DTAKT_WITH_CAPSULE=ON -DTAKT_CAPSULE_DIR=/path/to/capsule`).
-- 56 hermetic tests by default; 62 with SQLite, 68 with Capsule, and 74 with
+- A standalone C++ client SDK under `sdk/` for submitting flows, waiting for
+  results and transferring artifacts.
+- 61 hermetic tests by default; 67 with SQLite, 73 with Capsule, and 79 with
   both, covering contracts, scheduling, async HTTP, runner concurrency,
   registration/lease recovery, wall-clock termination, two-runner failover,
   store recovery and the Capsule bridge.
@@ -71,6 +73,9 @@ SQLite profile additionally requires sqlite3 development headers.
 # Optional Capsule AgentRuntime adapter
 ./scripts/build.sh -DTAKT_WITH_CAPSULE=ON \
   -DTAKT_CAPSULE_DIR=/path/to/capsule
+
+# Standalone client SDK
+cmake -S sdk -B /tmp/takt-sdk && cmake --build /tmp/takt-sdk
 ```
 
 Both scripts default to `/tmp/build`; set `BUILD_DIR` to override.

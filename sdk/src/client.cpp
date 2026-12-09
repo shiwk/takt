@@ -91,10 +91,12 @@ namespace takt
         const http::HttpClient::Result response =
             client.request(method, path, body);
         HttpResult result;
-        result.ok = response.ok;
         result.status = response.status;
         result.body = response.body;
         result.error = response.error;
+        result.ok = response.ok && response.status >= 200 && response.status < 300;
+        if (!result.ok && result.error.empty())
+            result.error = "HTTP " + std::to_string(response.status);
         return result;
     }
 
