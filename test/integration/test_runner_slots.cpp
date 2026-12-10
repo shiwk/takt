@@ -78,6 +78,7 @@ protected:
         config.slots = slots;
         config.leaseSeconds = 2;
         config.pollMs = 10;
+        config.runtime = "fake";
         return config;
     }
 

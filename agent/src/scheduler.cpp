@@ -169,6 +169,14 @@ std::vector<Job> Scheduler::claim(const std::string& runnerId, int slots)
     if (slots <= 0)
         return {};
 
+    std::string runnerRuntime;
+    for (const RunnerInfo& runner : store_->listRunners()) {
+        if (runner.id == runnerId) {
+            runnerRuntime = runner.runtime;
+            break;
+        }
+    }
+
     const std::vector<Job> all = store_->listJobs();
     int runningTotal = 0;
     std::map<std::string, int> runningByRuntime;
@@ -191,6 +199,9 @@ std::vector<Job> Scheduler::claim(const std::string& runnerId, int slots)
     for (const Job& job : all) {
         if (job.status == JobStatus::Queued && job.availableAtMs <= now
             && job.attempts < job.maxAttempts) {
+            if (!runnerRuntime.empty() && !job.runtime.empty()
+                && job.runtime != runnerRuntime)
+                continue;
             candidates.push_back(job);
         }
     }

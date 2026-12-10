@@ -28,7 +28,7 @@ The current implementation is a working, hermetic prototype:
   (`-DTAKT_WITH_CAPSULE=ON -DTAKT_CAPSULE_DIR=/path/to/capsule`).
 - A standalone C++ client SDK under `sdk/` for submitting flows, waiting for
   results and transferring artifacts.
-- 64 hermetic tests by default; 73 with SQLite, 77 with Capsule, and 86 with
+- 65 hermetic tests by default; 74 with SQLite, 78 with Capsule, and 87 with
   both, covering contracts, scheduling, async HTTP, runner concurrency,
   registration/lease recovery, wall-clock termination, two-runner failover,
   store recovery and the Capsule bridge.
@@ -140,7 +140,7 @@ read the task input. Additional options: `--capsule-mount`,
 
 ```bash
 /tmp/build/takt_controller --port 18080 --max-concurrency 2 &
-/tmp/build/takt_runner_app --controller-port 18080 --slots 2 &
+/tmp/build/takt_runner_app --controller-port 18080 --runtime fake --slots 2 &
 
 curl -s -X POST localhost:18080/v1/flows -d '{
   "flow": {"name": "demo", "nodes": [

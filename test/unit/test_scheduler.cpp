@@ -484,6 +484,43 @@ TEST(SchedulerTest, DuplicateCompletionIsRejected)
     EXPECT_EQ(FlowStatus::Running, fixture.scheduler->getFlow(flow.id)->status);
 }
 
+TEST(SchedulerTest, ClaimMatchesRegisteredRuntime)
+{
+    Fixture fixture;
+    RunnerInfo fakeRunner;
+    fakeRunner.id = "fake-runner";
+    fakeRunner.runtime = "fake";
+    fixture.store->upsertRunner(fakeRunner);
+    RunnerInfo capsuleRunner;
+    capsuleRunner.id = "capsule-runner";
+    capsuleRunner.runtime = "capsule";
+    fixture.store->upsertRunner(capsuleRunner);
+
+    FlowSpec spec;
+    spec.name = "capabilities";
+    spec.nodes = {
+        makeNode("fake-node", "fake-agent"),
+        makeNode("capsule-node", "capsule-agent"),
+    };
+    const Flow flow = fixture.submit(
+        spec, {makeAgent("fake-agent", "fake"),
+               makeAgent("capsule-agent", "capsule")});
+
+    const auto fakeJobs = fixture.claim("fake-runner", 5);
+    ASSERT_EQ(1u, fakeJobs.size());
+    EXPECT_EQ("fake-node", fakeJobs[0].nodeId);
+
+    auto jobs = fixture.scheduler->listJobs(flow.id);
+    const auto capsuleJob = findByNode(jobs, "capsule-node");
+    ASSERT_TRUE(capsuleJob.has_value());
+    EXPECT_EQ(JobStatus::Queued, capsuleJob->status);
+    EXPECT_EQ(0, capsuleJob->attempts);
+
+    const auto capsuleJobs = fixture.claim("capsule-runner", 5);
+    ASSERT_EQ(1u, capsuleJobs.size());
+    EXPECT_EQ("capsule-node", capsuleJobs[0].nodeId);
+}
+
 TEST(SchedulerTest, IdempotencyKeyReturnsTheOriginalFlow)
 {
     Fixture fixture;

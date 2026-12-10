@@ -154,7 +154,9 @@ Events currently emitted: `flow.submitted`, `flow.queued`, `flow.running`,
   claim receives a fresh `lease_id`; a reclaimed job cannot be completed by
   the previous attempt even if the runner id is reused.
 - A claim honors the global cap, per-runtime caps, per-model caps and per-flow
-  caps. Candidates are ordered by priority, then creation time, then id.
+  caps. It only considers jobs whose runtime matches the registered runner
+  runtime; an empty runner or job runtime accepts any. Candidates are ordered
+  by priority, then creation time, then id.
 - A failed attempt with budget left is requeued with deterministic exponential
   backoff capped by `maxBackoffMs`. An expired lease is treated the same way:
   reclaimed with the attempt already consumed, or failed once the budget is
@@ -332,8 +334,8 @@ or environment variables.
 | `ArtifactIntegrationTest` | Controller artifact round-trip and runner materialization of an `artifact://` prompt before execution |
 | `SqliteStoreTest` | Flow/job/event/runner persistence across reopen, atomic flow-bundle rollback, conditional lease operations, expired-lease reclaim, completion replay, idempotency keys, a scheduler on the SQLite store, and controller recovery after restart |
 
-64 hermetic tests by default; 73 with `-DTAKT_ENABLE_SQLITE=ON`, 77 with
-`-DTAKT_WITH_CAPSULE=ON`, and 86 with both.
+65 hermetic tests by default; 74 with `-DTAKT_ENABLE_SQLITE=ON`, 78 with
+`-DTAKT_WITH_CAPSULE=ON`, and 87 with both.
 
 ## Distribution readiness
 

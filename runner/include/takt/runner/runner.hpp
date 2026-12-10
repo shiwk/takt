@@ -69,8 +69,8 @@ public:
         int slots = 1;
         int leaseSeconds = 10;
         int pollMs = 50;
-        // Advertised to the controller so it can observe which harness this
-        // runner can execute. The scheduler does not route on it yet.
+        // Advertised to the controller; the scheduler only claims jobs with
+        // the same runtime. Empty accepts any runtime.
         std::string runtime = "process";
         // Artifact prompt materialization. When promptContainerDir is set,
         // promptHostDir is mounted there read-only and workers receive the
