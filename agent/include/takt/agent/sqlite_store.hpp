@@ -28,6 +28,7 @@ public:
                           const std::vector<Event>& events,
                           const std::string& idempotencyKey) override;
     std::optional<Flow> getFlow(const std::string& flowId) const override;
+    std::vector<Flow> listFlows() const override;
     void updateFlow(const Flow& flow) override;
     std::optional<Flow> findFlowByIdempotencyKey(const std::string& key) const override;
     void saveFlowIdempotencyKey(const std::string& key, const std::string& flowId) override;

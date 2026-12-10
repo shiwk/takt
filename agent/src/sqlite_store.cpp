@@ -250,6 +250,25 @@ void SqliteStateStore::createFlowBundle(const Flow& flow,
     }
 }
 
+std::vector<Flow> SqliteStateStore::listFlows() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_)
+        throwSqlite(db_, "list flows");
+    std::vector<Flow> result;
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, "SELECT flow_id FROM flow", -1, &stmt, nullptr)
+        != SQLITE_OK)
+        throwSqlite(db_, "prepare list flows");
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        const auto flow = readFlow(db_, textColumn(stmt, 0));
+        if (flow)
+            result.push_back(*flow);
+    }
+    sqlite3_finalize(stmt);
+    return result;
+}
+
 std::optional<Flow> SqliteStateStore::getFlow(const std::string& flowId) const
 {
     std::lock_guard<std::mutex> lock(mutex_);

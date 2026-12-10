@@ -232,6 +232,32 @@ TEST_F(SqliteStoreTest, TickReplaysCompletionAfterPartialWrite)
     EXPECT_EQ(FlowStatus::Running, stored->status);
 }
 
+TEST_F(SqliteStoreTest, TickTerminatesAnIncompleteFlow)
+{
+    auto store = std::make_shared<SqliteStateStore>(path_);
+    ASSERT_TRUE(store->ok());
+    auto registry = std::make_shared<AgentRegistry>();
+    auto clock = std::make_shared<ManualClock>(1000);
+    SchedulerConfig config;
+    Scheduler scheduler(store, registry, config, clock);
+
+    Flow flow;
+    flow.id = "flow-incomplete";
+    flow.spec.name = "incomplete";
+    flow.spec.nodes.push_back(FlowNode{"only", "agent-1", {}, "fake://input", 0, 0});
+    flow.status = FlowStatus::Queued;
+    flow.createdAtMs = 1000;
+    flow.updatedAtMs = 1000;
+    store->createFlow(flow);
+
+    scheduler.tick();
+
+    const auto stored = store->getFlow(flow.id);
+    ASSERT_TRUE(stored.has_value());
+    EXPECT_EQ(FlowStatus::Failed, stored->status);
+    EXPECT_FALSE(store->listEvents(flow.id, 0).empty());
+}
+
 TEST_F(SqliteStoreTest, SchedulerCanUseSqliteStore)
 {
     auto store = std::make_shared<SqliteStateStore>(path_);

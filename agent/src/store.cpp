@@ -41,6 +41,16 @@ void InMemoryStore::createFlowBundle(const Flow& flow,
     }
 }
 
+std::vector<Flow> InMemoryStore::listFlows() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<Flow> result;
+    result.reserve(flows_.size());
+    for (const auto& entry : flows_)
+        result.push_back(entry.second);
+    return result;
+}
+
 std::optional<Flow> InMemoryStore::getFlow(const std::string& flowId) const
 {
     std::lock_guard<std::mutex> lock(mutex_);

@@ -326,12 +326,21 @@ void Scheduler::reconcileLocked()
     // Completion is split across job status, dependent promotion and flow
     // status. Re-running the idempotent promotion/status pass makes a crash
     // between those writes self-healing.
-    std::set<std::string> flowIds;
-    for (const Job& job : store_->listJobs())
-        flowIds.insert(job.flowId);
-    for (const std::string& flowId : flowIds) {
-        promoteDependentsLocked(flowId);
-        updateFlowStatusLocked(flowId);
+    for (const Flow& flow : store_->listFlows()) {
+        const auto jobs = store_->listJobs(flow.id);
+        if (isTerminal(flow.status))
+            continue;
+        if (jobs.size() != flow.spec.nodes.size()) {
+            Flow failed = flow;
+            failed.status = FlowStatus::Failed;
+            failed.updatedAtMs = clock_->nowMs();
+            store_->updateFlow(failed);
+            appendEvent("flow.failed", flow.id, "",
+                        "{\"error\":\"incomplete flow\"}");
+            continue;
+        }
+        promoteDependentsLocked(flow.id);
+        updateFlowStatusLocked(flow.id);
     }
 }
 
