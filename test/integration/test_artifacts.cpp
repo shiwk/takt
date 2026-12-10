@@ -27,11 +27,18 @@ using namespace takt;
 
 class PromptRuntime final : public runner::Runtime {
 public:
+    PromptRuntime(std::string hostDir = "", std::string containerDir = "")
+        : hostDir_(std::move(hostDir)), containerDir_(std::move(containerDir)) {}
+
     runner::RuntimeResult run(const agent::Job& job, const AbortFn&) override
     {
         if (job.promptRef.rfind("file://", 0) != 0)
             return {false, {}, "prompt was not materialized"};
-        std::ifstream input(job.promptRef.substr(7), std::ios::binary);
+        lastPromptRef = job.promptRef;
+        std::string path = job.promptRef.substr(7);
+        if (!containerDir_.empty() && path.rfind(containerDir_ + "/", 0) == 0)
+            path = hostDir_ + "/" + path.substr(containerDir_.size() + 1);
+        std::ifstream input(path, std::ios::binary);
         if (!input)
             return {false, {}, "cannot read materialized prompt"};
         prompt = std::string((std::istreambuf_iterator<char>(input)),
@@ -42,6 +49,11 @@ public:
 
     std::atomic<bool> seen{false};
     std::string prompt;
+    std::string lastPromptRef;
+
+private:
+    std::string hostDir_;
+    std::string containerDir_;
 };
 
 class ArtifactIntegrationTest : public ::testing::Test {
@@ -126,7 +138,8 @@ TEST_F(ArtifactIntegrationTest, MaterializesArtifactPromptBeforeRuntime)
     artifact.data = "PROMPT";
     ASSERT_TRUE(store.put(artifact));
 
-    auto runtime = std::make_shared<PromptRuntime>();
+    const std::string promptDir = artifactDir_ + "/prompts";
+    auto runtime = std::make_shared<PromptRuntime>(promptDir, "/takt-input");
     runner::Runner::Config config;
     config.id = "artifact-runner";
     config.host = "127.0.0.1";
@@ -135,6 +148,8 @@ TEST_F(ArtifactIntegrationTest, MaterializesArtifactPromptBeforeRuntime)
     config.leaseSeconds = 2;
     config.pollMs = 10;
     config.runtime = "test";
+    config.promptHostDir = promptDir;
+    config.promptContainerDir = "/takt-input";
     runner_ = std::make_unique<runner::Runner>(config, runtime);
     runner_->start();
 
@@ -166,6 +181,7 @@ TEST_F(ArtifactIntegrationTest, MaterializesArtifactPromptBeforeRuntime)
     })) << flowStatus(flowId);
     EXPECT_TRUE(runtime->seen.load());
     EXPECT_EQ("PROMPT", runtime->prompt);
+    EXPECT_EQ(0u, runtime->lastPromptRef.rfind("file:///takt-input/", 0));
 }
 
 } // namespace

@@ -34,6 +34,15 @@ std::string defaultCapsuleArtifactDir()
     return (temp / "takt-capsule-artifacts").string();
 }
 
+std::string defaultPromptDir()
+{
+    std::error_code error;
+    const auto temp = std::filesystem::temp_directory_path(error);
+    if (error)
+        return "takt-prompts";
+    return (temp / "takt-prompts").string();
+}
+
 void handleSignal(int)
 {
     g_stop.store(true);
@@ -75,6 +84,8 @@ void printUsage()
         << "  --capsule-image <image>    container image for docker mode\n"
         << "  --capsule-mount <h:c[:ro|rw]>  bind mount (repeatable)\n"
         << "  --capsule-container-workdir <p> container working directory\n"
+        << "  --prompt-dir <path>        host directory for materialized prompts\n"
+        << "  --capsule-prompt-dir <p>   container prompt mount (default /takt-input)\n"
         << "  --capsule-network <name>    docker network (default none)\n"
         << "  --capsule-memory <size>     docker memory limit (default 512m)\n"
         << "  --capsule-cpus <n>          docker CPU limit (default 0.5)\n"
@@ -127,6 +138,8 @@ int main(int argc, char** argv)
     std::string capsuleImage;
     std::vector<std::string> capsuleMounts;
     std::string capsuleContainerWorkdir;
+    std::string promptDir = defaultPromptDir();
+    std::string capsulePromptDir = "/takt-input";
     std::string capsuleNetwork = "none";
     std::string capsuleMemory = "512m";
     std::string capsuleCpus = "0.5";
@@ -183,6 +196,10 @@ int main(int argc, char** argv)
                 capsuleMounts.push_back(next("--capsule-mount"));
             } else if (argument == "--capsule-container-workdir") {
                 capsuleContainerWorkdir = next("--capsule-container-workdir");
+            } else if (argument == "--prompt-dir") {
+                promptDir = next("--prompt-dir");
+            } else if (argument == "--capsule-prompt-dir") {
+                capsulePromptDir = next("--capsule-prompt-dir");
             } else if (argument == "--capsule-network") {
                 capsuleNetwork = next("--capsule-network");
             } else if (argument == "--capsule-memory") {
@@ -227,6 +244,15 @@ int main(int argc, char** argv)
                 "CAPSULE_CODEX_DRY_RUN", "CAPSULE_CODEX_BIN",
                 "CAPSULE_CODEX_CWD"};
 
+            std::error_code promptError;
+            std::filesystem::create_directories(promptDir, promptError);
+            if (promptError)
+                throw std::runtime_error(
+                    "cannot create prompt directory: " + promptDir);
+            config.promptHostDir = promptDir;
+            if (capsuleSandbox == "docker")
+                config.promptContainerDir = capsulePromptDir;
+
             capsule::sdk::ProcessSpec spec;
             if (capsuleSandbox == "docker") {
                 if (capsuleImage.empty())
@@ -239,6 +265,8 @@ int main(int argc, char** argv)
                                          capsuleArgs.begin(), capsuleArgs.end());
                 for (const std::string& mount : capsuleMounts)
                     container.mounts.push_back(parseMount(mount));
+                container.mounts.push_back(
+                    capsule::sdk::ContainerMount{promptDir, capsulePromptDir, true});
                 container.workdir = capsuleContainerWorkdir;
                 container.network = capsuleNetwork;
                 container.memory = capsuleMemory;

@@ -233,7 +233,9 @@ runner thread blocks on a socket.
   reclaimed by the normal scheduler path.
 - **Artifacts.** With `--artifact-dir <path>`, the controller owns durable
   artifact storage. Runners upload Capsule results through the artifact API and
-  download `artifact://` prompts to a private temporary file before execution.
+  download `artifact://` prompts to the configured prompt directory before
+  execution. Docker mode mounts that directory read-only into the container and
+  passes the container path to the worker.
   Agents never receive object-store credentials. The backend is a filesystem
   directory today; the HTTP artifact contract is the seam for an object-store
   adapter.

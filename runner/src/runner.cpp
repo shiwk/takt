@@ -22,6 +22,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -91,11 +92,19 @@ bool resolvePromptArtifact(const Runner::Config& config,
     }
 
     std::error_code filesystemError;
-    const auto directory =
-        std::filesystem::temp_directory_path(filesystemError);
+    const auto directory = config.promptHostDir.empty()
+        ? std::filesystem::temp_directory_path(filesystemError)
+        : std::filesystem::path(config.promptHostDir);
     if (filesystemError) {
-        error = "cannot find temporary directory";
+        error = "cannot find prompt directory";
         return false;
+    }
+    if (!config.promptHostDir.empty()) {
+        std::filesystem::create_directories(directory, filesystemError);
+        if (filesystemError) {
+            error = "cannot create prompt directory";
+            return false;
+        }
     }
     std::string pattern = (directory / "takt-prompt-XXXXXX").string();
     std::vector<char> buffer(pattern.begin(), pattern.end());
@@ -121,7 +130,19 @@ bool resolvePromptArtifact(const Runner::Config& config,
         written += static_cast<std::size_t>(count);
     }
     ::close(fd);
-    resolved.promptRef = "file://" + temporaryPath;
+    // A container worker may run as a different uid; the prompt directory is
+    // a dedicated read-only mount, so make the file readable.
+    ::chmod(temporaryPath.c_str(), 0644);
+    if (!config.promptContainerDir.empty()) {
+        const std::string name =
+            std::filesystem::path(temporaryPath).filename().string();
+        std::string base = config.promptContainerDir;
+        while (!base.empty() && base.back() == '/')
+            base.pop_back();
+        resolved.promptRef = "file://" + base + "/" + name;
+    } else {
+        resolved.promptRef = "file://" + temporaryPath;
+    }
     return true;
 }
 

@@ -130,8 +130,11 @@ Capsule also provides a Docker container sandbox:
 
 Docker mode uses `--network none`, a read-only root filesystem, tmpfs `/tmp`,
 `--cap-drop ALL`, `no-new-privileges`, pids/memory/CPU limits and explicit
-bind mounts. Additional options: `--capsule-mount`, `--capsule-network`,
-`--capsule-memory`, `--capsule-cpus`, `--capsule-user`.
+bind mounts. The runner materializes `artifact://` prompts under
+`--prompt-dir` and mounts that directory read-only at
+`--capsule-prompt-dir` (default `/takt-input`), so the container worker can
+read the task input. Additional options: `--capsule-mount`,
+`--capsule-network`, `--capsule-memory`, `--capsule-cpus`, `--capsule-user`.
 
 ## Running the demo
 
