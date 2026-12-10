@@ -23,6 +23,10 @@ public:
     bool ok() const { return db_ != nullptr; }
 
     void createFlow(const Flow& flow) override;
+    void createFlowBundle(const Flow& flow,
+                          const std::vector<Job>& jobs,
+                          const std::vector<Event>& events,
+                          const std::string& idempotencyKey) override;
     std::optional<Flow> getFlow(const std::string& flowId) const override;
     void updateFlow(const Flow& flow) override;
     std::optional<Flow> findFlowByIdempotencyKey(const std::string& key) const override;
@@ -36,16 +40,19 @@ public:
 
     bool tryMarkRunning(const std::string& jobId,
                         const std::string& runnerId,
+                        const std::string& leaseId,
                         Timestamp nowMs,
                         Timestamp leaseMs) override;
     bool tryCompleteJob(const std::string& jobId,
                         const std::string& runnerId,
+                        const std::string& leaseId,
                         bool success,
                         const std::string& resultUri,
                         const std::string& error,
                         Timestamp nowMs) override;
     bool tryHeartbeatJob(const std::string& jobId,
                          const std::string& runnerId,
+                         const std::string& leaseId,
                          Timestamp nowMs,
                          Timestamp leaseMs) override;
     bool tryReclaimExpired(const std::string& jobId, Timestamp nowMs) override;

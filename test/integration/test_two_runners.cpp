@@ -261,7 +261,7 @@ TEST_F(TwoRunnerTest, SecondRunnerTakesOverAfterTheFirstStops)
     // A completion from the crashed owner must lose to the new owner.
     const auto stale = client_->post(
         "/v1/jobs/" + jobs[0].id + "/complete",
-        "{\"runner_id\":\"runner-a\",\"success\":true,"
+        "{\"runner_id\":\"runner-a\",\"lease_id\":\"stale-lease\",\"success\":true,"
         "\"result_uri\":\"artifact://stale\",\"error\":\"\"}");
     ASSERT_TRUE(stale.ok) << stale.error;
     EXPECT_EQ(409, stale.status) << stale.body;

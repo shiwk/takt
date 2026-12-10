@@ -446,8 +446,11 @@ http::Response Controller::handle(const http::Request& request)
             const std::string runnerId = agent::jsonString(document, "runner_id");
             if (runnerId.empty())
                 return errorResponse(400, "runner_id is required");
+            const std::string leaseId = agent::jsonString(document, "lease_id");
+            if (leaseId.empty())
+                return errorResponse(400, "lease_id is required");
 
-            if (!scheduler_->heartbeatJob(segments[2], runnerId))
+            if (!scheduler_->heartbeatJob(segments[2], runnerId, leaseId))
                 return errorResponse(409, "lease is no longer valid");
             return jsonResponse(200, "{\"accepted\":true}");
         }
@@ -458,10 +461,14 @@ http::Response Controller::handle(const http::Request& request)
             const std::string runnerId = agent::jsonString(document, "runner_id");
             if (runnerId.empty())
                 return errorResponse(400, "runner_id is required");
+            const std::string leaseId = agent::jsonString(document, "lease_id");
+            if (leaseId.empty())
+                return errorResponse(400, "lease_id is required");
 
             const agent::CompleteResult result = scheduler_->complete(
                 segments[2],
                 runnerId,
+                leaseId,
                 agent::jsonBool(document, "success", false),
                 agent::jsonString(document, "result_uri"),
                 agent::jsonString(document, "error"));

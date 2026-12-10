@@ -218,7 +218,8 @@ private:
         if (stopping_.load() || finished_.load() || leaseLost_.load())
             return;
         const std::string body =
-            "{\"runner_id\":" + quote(config_.id) + "}";
+            "{\"runner_id\":" + quote(config_.id)
+            + ",\"lease_id\":" + quote(job_.leaseId) + "}";
         auto self = shared_from_this();
         client_.post("/v1/jobs/" + job_.id + "/heartbeat", body,
                      [self](http::AsyncHttpClient::Result result) {
@@ -260,6 +261,7 @@ private:
 
         const std::string body =
             "{\"runner_id\":" + quote(config_.id)
+            + ",\"lease_id\":" + quote(job_.leaseId)
             + ",\"success\":" + (result.success ? "true" : "false")
             + ",\"result_uri\":" + quote(result.resultUri)
             + ",\"error\":" + quote(result.error) + "}";

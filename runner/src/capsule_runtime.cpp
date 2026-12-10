@@ -76,7 +76,9 @@ RuntimeResult CapsuleRuntime::run(const agent::Job& job, const AbortFn& aborted)
         return {false, {},
                 result.error.empty() ? "capsule runtime failed" : result.error};
 
-    const std::string key = "jobs/" + job.id + "/result.json";
+    const std::string key = job.leaseId.empty()
+        ? "jobs/" + job.id + "/result.json"
+        : "jobs/" + job.id + "/" + job.leaseId + "/result.json";
     if (artifacts_) {
         capsule::sdk::Artifact artifact;
         artifact.key = key;

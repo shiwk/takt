@@ -80,7 +80,8 @@ struct Fixture {
                   const std::string& error = "boom")
     {
         const CompleteResult result = scheduler->complete(
-            job.id, runner, success, success ? "artifact://result" : std::string{}, error);
+            job.id, runner, job.leaseId, success,
+            success ? "artifact://result" : std::string{}, error);
         ASSERT_TRUE(result.accepted) << result.reason;
     }
 };
@@ -409,13 +410,39 @@ TEST(SchedulerTest, ExpiredLeaseIsReclaimedAndCanBeCompletedByANewRunner)
     EXPECT_EQ(first[0].id, second[0].id);
 
     const auto stale = fixture.scheduler->complete(
-        first[0].id, "runner-a", true, "artifact://stale", {});
+        first[0].id, "runner-a", first[0].leaseId, true,
+        "artifact://stale", {});
     EXPECT_FALSE(stale.accepted);
 
     fixture.complete(second[0], true, "runner-b");
     jobs = fixture.scheduler->listJobs(flow.id);
     EXPECT_EQ(JobStatus::Succeeded, findByNode(jobs, "only")->status);
     EXPECT_EQ(FlowStatus::Succeeded, fixture.scheduler->getFlow(flow.id)->status);
+}
+
+TEST(SchedulerTest, OldLeaseCannotCompleteAfterReclaim)
+{
+    Fixture fixture;
+    FlowSpec spec;
+    spec.name = "attempt-fence";
+    spec.nodes.push_back(makeNode("only", "worker"));
+    fixture.submit(spec, {makeAgent("worker")});
+
+    const auto first = fixture.claim("runner");
+    ASSERT_EQ(1u, first.size());
+    fixture.clock->advance(1001);
+    fixture.scheduler->tick();
+
+    const auto second = fixture.claim("runner");
+    ASSERT_EQ(1u, second.size());
+    ASSERT_NE(first[0].leaseId, second[0].leaseId);
+
+    const auto stale = fixture.scheduler->complete(
+        first[0].id, "runner", first[0].leaseId, true,
+        "artifact://stale", {});
+    EXPECT_FALSE(stale.accepted);
+
+    fixture.complete(second[0], true, "runner");
 }
 
 TEST(SchedulerTest, ExpiredLeaseWithoutRetriesFailsTheJob)
@@ -451,7 +478,8 @@ TEST(SchedulerTest, DuplicateCompletionIsRejected)
 
     fixture.complete(claimed[0], true);
     const auto duplicate = fixture.scheduler->complete(
-        claimed[0].id, "runner", true, "artifact://again", {});
+        claimed[0].id, "runner", claimed[0].leaseId, true,
+        "artifact://again", {});
     EXPECT_FALSE(duplicate.accepted);
     EXPECT_EQ(FlowStatus::Running, fixture.scheduler->getFlow(flow.id)->status);
 }
@@ -485,7 +513,8 @@ TEST(SchedulerTest, CancelStopsJobsAndRejectsLateCompletion)
     EXPECT_EQ(FlowStatus::Canceled, fixture.scheduler->getFlow(flow.id)->status);
 
     const auto late = fixture.scheduler->complete(
-        claimed[0].id, "runner", true, "artifact://late", {});
+        claimed[0].id, "runner", claimed[0].leaseId, true,
+        "artifact://late", {});
     EXPECT_FALSE(late.accepted);
     EXPECT_TRUE(fixture.claim("runner").empty());
     EXPECT_FALSE(fixture.scheduler->cancelFlow(flow.id));

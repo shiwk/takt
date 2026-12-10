@@ -146,6 +146,18 @@ TEST(TaktCapsuleRuntimeTest, MapsJobAndStoresResultArtifact)
     EXPECT_EQ("application/json", artifact.content_type);
 }
 
+TEST(TaktCapsuleRuntimeTest, ResultKeyIncludesLeaseId)
+{
+    auto artifacts = std::make_shared<capsule::sdk::MemoryArtifactStore>();
+    takt::runner::CapsuleRuntime runtime(
+        std::make_shared<EchoRuntime>(), artifacts);
+    auto job = makeJob();
+    job.leaseId = "lease-1";
+    const auto result = runtime.run(job, []() { return false; });
+    ASSERT_TRUE(result.success) << result.error;
+    EXPECT_EQ("artifact://jobs/job-1/lease-1/result.json", result.resultUri);
+}
+
 TEST(TaktCapsuleRuntimeTest, PropagatesAgentSpecAndPolicy)
 {
     auto capturing = std::make_shared<CapturingRuntime>();

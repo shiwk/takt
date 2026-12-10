@@ -60,11 +60,13 @@ public:
     // the current owner, is rejected with accepted=false.
     CompleteResult complete(const std::string& jobId,
                             const std::string& runnerId,
+                            const std::string& leaseId,
                             bool success,
                             const std::string& resultUri,
                             const std::string& error);
 
-    bool heartbeatJob(const std::string& jobId, const std::string& runnerId);
+    bool heartbeatJob(const std::string& jobId, const std::string& runnerId,
+                      const std::string& leaseId);
 
     // Reclaims expired leases and refreshes flow status. Safe to call at any
     // time; the controller calls it on a timer, and claim() calls it first.
@@ -84,6 +86,10 @@ public:
     std::shared_ptr<AgentRegistry> registry() const { return registry_; }
 
 private:
+    Event makeEvent(const std::string& type,
+                    const std::string& flowId,
+                    const std::string& jobId,
+                    const std::string& dataJson) const;
     void appendEvent(const std::string& type,
                      const std::string& flowId,
                      const std::string& jobId,
@@ -92,6 +98,7 @@ private:
     void promoteDependentsLocked(const std::string& flowId);
     void cancelDependentsLocked(const std::string& flowId);
     void updateFlowStatusLocked(const std::string& flowId);
+    void reconcileLocked();
     void reclaimExpiredLocked();
     Timestamp backoffMs(int attempts) const;
 

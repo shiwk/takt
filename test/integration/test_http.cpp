@@ -91,7 +91,12 @@ protected:
         return it->value.GetString();
     }
 
-    std::optional<std::string> leaseJob(const std::string& runnerId)
+    struct LeasedJob {
+        std::string id;
+        std::string leaseId;
+    };
+
+    std::optional<LeasedJob> leaseJob(const std::string& runnerId)
     {
         const auto result = client_->post(
             "/v1/runners/" + runnerId + "/lease", "{\"slots\":1}");
@@ -104,7 +109,10 @@ protected:
         const auto jobs = document.FindMember("jobs");
         if (jobs == document.MemberEnd() || !jobs->value.IsArray() || jobs->value.Empty())
             return std::nullopt;
-        return std::string(jobs->value[0]["id"].GetString());
+        LeasedJob leased;
+        leased.id = jobs->value[0]["id"].GetString();
+        leased.leaseId = jobs->value[0]["lease_id"].GetString();
+        return leased;
     }
 
     void registerRunner(const std::string& runnerId)
@@ -194,13 +202,14 @@ TEST_F(HttpTest, SubmitLeaseCompleteAndReadEvents)
     ASSERT_TRUE(firstJob.has_value()) << flowResult.body;
 
     const auto heartbeat = client_->post(
-        "/v1/jobs/" + *firstJob + "/heartbeat", "{\"runner_id\":\"r1\"}");
+        "/v1/jobs/" + firstJob->id + "/heartbeat",
+        "{\"runner_id\":\"r1\",\"lease_id\":\"" + firstJob->leaseId + "\"}");
     ASSERT_TRUE(heartbeat.ok) << heartbeat.error;
     EXPECT_EQ(200, heartbeat.status) << heartbeat.body;
 
     const auto completed = client_->post(
-        "/v1/jobs/" + *firstJob + "/complete",
-        "{\"runner_id\":\"r1\",\"success\":true,"
+        "/v1/jobs/" + firstJob->id + "/complete",
+        "{\"runner_id\":\"r1\",\"lease_id\":\"" + firstJob->leaseId + "\",\"success\":true,"
         "\"result_uri\":\"artifact://result\",\"error\":\"\"}");
     ASSERT_TRUE(completed.ok) << completed.error;
     EXPECT_EQ(200, completed.status) << completed.body;
@@ -209,11 +218,11 @@ TEST_F(HttpTest, SubmitLeaseCompleteAndReadEvents)
     // The dependent becomes claimable only after the root succeeds.
     const auto secondJob = leaseJob("r1");
     ASSERT_TRUE(secondJob.has_value());
-    EXPECT_NE(*firstJob, *secondJob);
+    EXPECT_NE(firstJob->id, secondJob->id);
 
     const auto secondCompleted = client_->post(
-        "/v1/jobs/" + *secondJob + "/complete",
-        "{\"runner_id\":\"r1\",\"success\":true,"
+        "/v1/jobs/" + secondJob->id + "/complete",
+        "{\"runner_id\":\"r1\",\"lease_id\":\"" + secondJob->leaseId + "\",\"success\":true,"
         "\"result_uri\":\"artifact://result\",\"error\":\"\"}");
     ASSERT_TRUE(secondCompleted.ok) << secondCompleted.error;
     EXPECT_EQ(200, secondCompleted.status) << secondCompleted.body;
@@ -268,8 +277,8 @@ TEST_F(HttpTest, StaleRunnerCannotCompleteAReclaimedJob)
     controller_->scheduler().tick();
 
     const auto stale = client_->post(
-        "/v1/jobs/" + *jobId + "/complete",
-        "{\"runner_id\":\"r1\",\"success\":true,"
+        "/v1/jobs/" + jobId->id + "/complete",
+        "{\"runner_id\":\"r1\",\"lease_id\":\"" + jobId->leaseId + "\",\"success\":true,"
         "\"result_uri\":\"artifact://stale\",\"error\":\"\"}");
     ASSERT_TRUE(stale.ok) << stale.error;
     EXPECT_EQ(409, stale.status) << stale.body;

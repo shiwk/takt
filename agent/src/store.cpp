@@ -13,6 +13,34 @@ void InMemoryStore::createFlow(const Flow& flow)
     flows_.emplace(flow.id, flow);
 }
 
+void InMemoryStore::createFlowBundle(const Flow& flow,
+                                      const std::vector<Job>& jobs,
+                                      const std::vector<Event>& events,
+                                      const std::string& idempotencyKey)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (flows_.find(flow.id) != flows_.end())
+        throw std::runtime_error("flow already exists: " + flow.id);
+    if (!idempotencyKey.empty()
+        && flowIdempotency_.find(idempotencyKey) != flowIdempotency_.end())
+        throw std::runtime_error("idempotency key already exists: " + idempotencyKey);
+    for (const Job& job : jobs) {
+        if (jobs_.find(job.id) != jobs_.end())
+            throw std::runtime_error("job already exists: " + job.id);
+    }
+
+    flows_.emplace(flow.id, flow);
+    if (!idempotencyKey.empty())
+        flowIdempotency_[idempotencyKey] = flow.id;
+    for (const Job& job : jobs)
+        jobs_.emplace(job.id, job);
+    for (const Event& event : events) {
+        Event stored = event;
+        stored.seq = ++nextEventSeq_;
+        events_.push_back(std::move(stored));
+    }
+}
+
 std::optional<Flow> InMemoryStore::getFlow(const std::string& flowId) const
 {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -108,6 +136,7 @@ std::vector<Job> InMemoryStore::listJobs(const std::string& flowId) const
 
 bool InMemoryStore::tryMarkRunning(const std::string& jobId,
                                    const std::string& runnerId,
+                                   const std::string& leaseId,
                                    Timestamp nowMs,
                                    Timestamp leaseMs)
 {
@@ -129,6 +158,7 @@ bool InMemoryStore::tryMarkRunning(const std::string& jobId,
     if (job.startedAtMs == 0)
         job.startedAtMs = nowMs;
     job.leaseOwner = runnerId;
+    job.leaseId = leaseId;
     job.leaseExpiresAtMs = nowMs + leaseMs;
     job.updatedAtMs = nowMs;
     return true;
@@ -136,6 +166,7 @@ bool InMemoryStore::tryMarkRunning(const std::string& jobId,
 
 bool InMemoryStore::tryCompleteJob(const std::string& jobId,
                                    const std::string& runnerId,
+                                   const std::string& leaseId,
                                    bool success,
                                    const std::string& resultUri,
                                    const std::string& error,
@@ -151,6 +182,8 @@ bool InMemoryStore::tryCompleteJob(const std::string& jobId,
         return false;
     if (job.leaseOwner != runnerId)
         return false;
+    if (!job.leaseId.empty() && job.leaseId != leaseId)
+        return false;
     // At the deadline the lease is already expired; a completion that arrives
     // after it must lose to the reclaim path.
     if (nowMs >= job.leaseExpiresAtMs)
@@ -162,12 +195,14 @@ bool InMemoryStore::tryCompleteJob(const std::string& jobId,
     job.finishedAtMs = nowMs;
     job.updatedAtMs = nowMs;
     job.leaseOwner.clear();
+    job.leaseId.clear();
     job.leaseExpiresAtMs = 0;
     return true;
 }
 
 bool InMemoryStore::tryHeartbeatJob(const std::string& jobId,
                                     const std::string& runnerId,
+                                    const std::string& leaseId,
                                     Timestamp nowMs,
                                     Timestamp leaseMs)
 {
@@ -180,6 +215,8 @@ bool InMemoryStore::tryHeartbeatJob(const std::string& jobId,
     if (job.status != JobStatus::Running)
         return false;
     if (job.leaseOwner != runnerId)
+        return false;
+    if (!job.leaseId.empty() && job.leaseId != leaseId)
         return false;
     if (nowMs >= job.leaseExpiresAtMs)
         return false;
@@ -204,6 +241,7 @@ bool InMemoryStore::tryReclaimExpired(const std::string& jobId, Timestamp nowMs)
 
     job.status = JobStatus::Queued;
     job.leaseOwner.clear();
+    job.leaseId.clear();
     job.leaseExpiresAtMs = 0;
     job.availableAtMs = nowMs;
     job.updatedAtMs = nowMs;

@@ -149,8 +149,10 @@ Events currently emitted: `flow.submitted`, `flow.queued`, `flow.running`,
 - One mutex serializes every scheduler mutation. Store operations that must be
   atomic under concurrency are expressed as `tryMarkRunning`, `tryCompleteJob`,
   `tryHeartbeatJob` and `tryReclaimExpired`.
-- A job can only be completed by the runner that currently owns a non-expired
-  lease. Duplicate or stale completions return `409`.
+- A job can only be completed by the runner and lease generation that currently
+  own a non-expired lease. Duplicate or stale completions return `409`. Each
+  claim receives a fresh `lease_id`; a reclaimed job cannot be completed by
+  the previous attempt even if the runner id is reused.
 - A claim honors the global cap, per-runtime caps, per-model caps and per-flow
   caps. Candidates are ordered by priority, then creation time, then id.
 - A failed attempt with budget left is requeued with deterministic exponential
@@ -161,11 +163,16 @@ Events currently emitted: `flow.submitted`, `flow.queued`, `flow.running`,
   original flow instead of creating a second one.
 - Cancellation is terminal. Late completions for canceled or reclaimed jobs
   are rejected.
+- Flow creation writes the flow, idempotency key, initial jobs and events in one
+  store transaction. Completion promotion is idempotent and replayed by the
+  ticker, so a crash between a terminal job write and dependent promotion
+  self-heals on restart.
 - The flow status is derived from its jobs. A flow is `Running` while any job
   runs, `Queued` while it has only pending work, `Failed` if a job failed,
   `Canceled` if it was canceled, and `Succeeded` when every job succeeded.
 - Runners are stateless. If a runner dies, its lease expires and another runner
-  can take the job over.
+  can take the job over. Results are stored under `jobs/<job>/<lease>/result.json`
+  so the accepted attempt has an immutable artifact key.
 
 ## HTTP API
 
@@ -183,9 +190,9 @@ bind another interface. All responses are JSON.
 | `POST` | `/v1/runners/register` | `{"id":"...","slots":N,"runtime":"..."}`; upserts |
 | `GET` | `/v1/runners` | `{"runners":[...]}` |
 | `POST` | `/v1/runners/{id}/heartbeat` | Keep the runner registration fresh |
-| `POST` | `/v1/runners/{id}/lease` | `{"slots":N}`; returns `{"jobs":[...]}` |
-| `POST` | `/v1/jobs/{id}/heartbeat` | `{"runner_id":"..."}`; extends the job lease |
-| `POST` | `/v1/jobs/{id}/complete` | `{"runner_id":"...","success":true,"result_uri":"...","error":"..."}` |
+| `POST` | `/v1/runners/{id}/lease` | `{"slots":N}`; returns `{"jobs":[...]}` including each job's `lease_id` |
+| `POST` | `/v1/jobs/{id}/heartbeat` | `{"runner_id":"...","lease_id":"..."}`; extends the job lease |
+| `POST` | `/v1/jobs/{id}/complete` | `{"runner_id":"...","lease_id":"...","success":true,"result_uri":"...","error":"..."}` |
 | `PUT` | `/v1/artifacts/{key}` | Raw artifact bytes; returns `{"uri":"artifact://key"}` |
 | `GET` | `/v1/artifacts/{key}` | Raw artifact bytes |
 
@@ -313,7 +320,7 @@ or environment variables.
 | --- | --- |
 | `TaktClientTest` | Flow construction, submit/wait, failure propagation and artifact upload/download through the SDK client |
 | `ContractsTest` | JSON round-trips for policy, agent, job, flow, event and submit request; malformed input; empty/duplicate ids, missing dependency, cycles, unknown agent |
-| `SchedulerTest` | DAG promotion, all four concurrency caps, priority, backoff, retry exhaustion, lease reclaim and expiry, duplicate completion, idempotency, cancellation, event cursor |
+| `SchedulerTest` | DAG promotion, all four concurrency caps, priority, backoff, retry exhaustion, lease reclaim and expiry, stale-lease completion rejection, duplicate completion, idempotency, cancellation, event cursor |
 | `HttpTest` | Health, submit/query/lease/heartbeat/complete/events, stale `409`, malformed `400/404`, cancellation, list endpoints, artifact upload/download and path traversal rejection, and a partial request that does not block other clients |
 | `AsyncHttpTest` | Empty-host loopback binding, keep-alive reuse, request timeout enforcement, and stale timeout callbacks not poisoning the next request |
 | `TwoRunnerTest` | Runtime advertisement in runner registration; global cap across two in-process runners; one runner stops, its lease expires, the other takes over exactly once |
@@ -321,10 +328,10 @@ or environment variables.
 | `ProcessRuntimeTest` | `Policy.wallSeconds` terminates a hanging worker directly and through a submitted flow, then reports the wall-clock limit |
 | `RunnerResilienceTest` | Empty-host loopback resolution, registration retries until the controller accepts, and a `404` lease response triggers re-registration |
 | `ArtifactIntegrationTest` | Controller artifact round-trip and runner materialization of an `artifact://` prompt before execution |
-| `SqliteStoreTest` | Flow/job/event/runner persistence across reopen, conditional lease operations, expired-lease reclaim, idempotency keys, a scheduler on the SQLite store, and controller recovery after restart |
+| `SqliteStoreTest` | Flow/job/event/runner persistence across reopen, atomic flow-bundle rollback, conditional lease operations, expired-lease reclaim, completion replay, idempotency keys, a scheduler on the SQLite store, and controller recovery after restart |
 
-63 hermetic tests by default; 69 with `-DTAKT_ENABLE_SQLITE=ON`, 75 with
-`-DTAKT_WITH_CAPSULE=ON`, and 81 with both.
+64 hermetic tests by default; 72 with `-DTAKT_ENABLE_SQLITE=ON`, 77 with
+`-DTAKT_WITH_CAPSULE=ON`, and 85 with both.
 
 ## Distribution readiness
 

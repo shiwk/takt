@@ -34,6 +34,11 @@ public:
     virtual ~StateStore() = default;
 
     virtual void createFlow(const Flow& flow) = 0;
+    // Atomic flow creation: flow, idempotency key, initial jobs and events.
+    virtual void createFlowBundle(const Flow& flow,
+                                  const std::vector<Job>& jobs,
+                                  const std::vector<Event>& events,
+                                  const std::string& idempotencyKey) = 0;
     virtual std::optional<Flow> getFlow(const std::string& flowId) const = 0;
     virtual void updateFlow(const Flow& flow) = 0;
     virtual std::optional<Flow> findFlowByIdempotencyKey(const std::string& key) const = 0;
@@ -49,6 +54,7 @@ public:
     // job is not due yet, or its retry budget is exhausted.
     virtual bool tryMarkRunning(const std::string& jobId,
                                 const std::string& runnerId,
+                                const std::string& leaseId,
                                 Timestamp nowMs,
                                 Timestamp leaseMs) = 0;
 
@@ -56,6 +62,7 @@ public:
     // before the lease expires.
     virtual bool tryCompleteJob(const std::string& jobId,
                                 const std::string& runnerId,
+                                const std::string& leaseId,
                                 bool success,
                                 const std::string& resultUri,
                                 const std::string& error,
@@ -63,6 +70,7 @@ public:
 
     virtual bool tryHeartbeatJob(const std::string& jobId,
                                  const std::string& runnerId,
+                                 const std::string& leaseId,
                                  Timestamp nowMs,
                                  Timestamp leaseMs) = 0;
 
@@ -81,6 +89,10 @@ public:
 class InMemoryStore final : public StateStore {
 public:
     void createFlow(const Flow& flow) override;
+    void createFlowBundle(const Flow& flow,
+                          const std::vector<Job>& jobs,
+                          const std::vector<Event>& events,
+                          const std::string& idempotencyKey) override;
     std::optional<Flow> getFlow(const std::string& flowId) const override;
     void updateFlow(const Flow& flow) override;
     std::optional<Flow> findFlowByIdempotencyKey(const std::string& key) const override;
@@ -94,16 +106,19 @@ public:
 
     bool tryMarkRunning(const std::string& jobId,
                         const std::string& runnerId,
+                        const std::string& leaseId,
                         Timestamp nowMs,
                         Timestamp leaseMs) override;
     bool tryCompleteJob(const std::string& jobId,
                         const std::string& runnerId,
+                        const std::string& leaseId,
                         bool success,
                         const std::string& resultUri,
                         const std::string& error,
                         Timestamp nowMs) override;
     bool tryHeartbeatJob(const std::string& jobId,
                          const std::string& runnerId,
+                         const std::string& leaseId,
                          Timestamp nowMs,
                          Timestamp leaseMs) override;
     bool tryReclaimExpired(const std::string& jobId, Timestamp nowMs) override;

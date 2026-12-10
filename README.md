@@ -28,7 +28,7 @@ The current implementation is a working, hermetic prototype:
   (`-DTAKT_WITH_CAPSULE=ON -DTAKT_CAPSULE_DIR=/path/to/capsule`).
 - A standalone C++ client SDK under `sdk/` for submitting flows, waiting for
   results and transferring artifacts.
-- 63 hermetic tests by default; 69 with SQLite, 75 with Capsule, and 81 with
+- 64 hermetic tests by default; 72 with SQLite, 77 with Capsule, and 85 with
   both, covering contracts, scheduling, async HTTP, runner concurrency,
   registration/lease recovery, wall-clock termination, two-runner failover,
   store recovery and the Capsule bridge.
@@ -88,7 +88,7 @@ When `TAKT_WITH_CAPSULE=ON`, `runner/src/capsule_runtime.cpp` provides
 `AgentTask`, carries `prompt_ref` and the full `Policy` into Capsule's
 `AgentSpec`, passes the abort callback as the cancellation signal, and stores a
 successful `AgentResult.output_json` in the configured Capsule
-`ArtifactStore` as `jobs/<job-id>/result.json`.
+`ArtifactStore` as `jobs/<job-id>/<lease-id>/result.json`.
 
 The default artifact store is the controller: the runner uploads results to
 the controller's `/v1/artifacts/...` API, and `artifact://` input prompts are
@@ -109,7 +109,7 @@ The runner CLI now selects the runtime with `--runtime`:
 `--runtime process` is the default. `--runtime fake` uses the in-process fake
 runtime. A Capsule worker must read the job JSON from stdin and write the
 agent output JSON to stdout; Capsule stores that output as
-`jobs/<job-id>/result.json`.
+`jobs/<job-id>/<lease-id>/result.json`.
 
 The Capsule repository ships `adapters/claude_code/claude_worker.py` as a real
 Claude Code harness worker. It uses the operator's existing Claude Code

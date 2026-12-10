@@ -6,9 +6,11 @@
 
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace takt::agent {
 namespace {
@@ -113,12 +115,12 @@ TEST_F(SqliteStoreTest, ConditionalLeaseOperations)
     ASSERT_TRUE(store.ok());
     store.createJob(makeJob("job-1"));
 
-    EXPECT_TRUE(store.tryMarkRunning("job-1", "runner-1", 1000, 100));
-    EXPECT_FALSE(store.tryMarkRunning("job-1", "runner-2", 1000, 100));
-    EXPECT_TRUE(store.tryHeartbeatJob("job-1", "runner-1", 1050, 100));
-    EXPECT_TRUE(store.tryCompleteJob("job-1", "runner-1", true,
+    EXPECT_TRUE(store.tryMarkRunning("job-1", "runner-1", "lease-1", 1000, 100));
+    EXPECT_FALSE(store.tryMarkRunning("job-1", "runner-2", "lease-2", 1000, 100));
+    EXPECT_TRUE(store.tryHeartbeatJob("job-1", "runner-1", "lease-1", 1050, 100));
+    EXPECT_TRUE(store.tryCompleteJob("job-1", "runner-1", "lease-1", true,
                                      "artifact://result", "", 1100));
-    EXPECT_FALSE(store.tryCompleteJob("job-1", "runner-1", true,
+    EXPECT_FALSE(store.tryCompleteJob("job-1", "runner-1", "lease-1", true,
                                       "artifact://again", "", 1100));
 
     const auto job = store.getJob("job-1");
@@ -133,7 +135,7 @@ TEST_F(SqliteStoreTest, ReclaimsExpiredLease)
     ASSERT_TRUE(store.ok());
     store.createJob(makeJob("job-1"));
 
-    EXPECT_TRUE(store.tryMarkRunning("job-1", "runner-1", 1000, 10));
+    EXPECT_TRUE(store.tryMarkRunning("job-1", "runner-1", "lease-1", 1000, 10));
     EXPECT_TRUE(store.tryReclaimExpired("job-1", 1010));
 
     const auto job = store.getJob("job-1");
@@ -163,6 +165,73 @@ TEST_F(SqliteStoreTest, IdempotencyKeySurvivesReopen)
     EXPECT_EQ("flow-1", flow->id);
 }
 
+TEST_F(SqliteStoreTest, FlowBundleRollsBackOnDuplicateJob)
+{
+    SqliteStateStore store(path_);
+    ASSERT_TRUE(store.ok());
+
+    Flow flow;
+    flow.id = "flow-bundle";
+    flow.spec.name = "bundle";
+    flow.spec.nodes.push_back(FlowNode{"a", "agent-1", {}, "fake://input", 0, 0});
+    Job job = makeJob("job-duplicate", "flow-bundle");
+    std::vector<Job> jobs = {job, job};
+    Event event;
+    event.id = "event-bundle";
+    event.source = "test";
+    event.type = "flow.submitted";
+    event.flowId = "flow-bundle";
+
+    EXPECT_THROW(
+        store.createFlowBundle(flow, jobs, {event}, "bundle-key"),
+        std::runtime_error);
+    EXPECT_FALSE(store.getFlow("flow-bundle").has_value());
+    EXPECT_TRUE(store.listJobs("flow-bundle").empty());
+    EXPECT_FALSE(store.findFlowByIdempotencyKey("bundle-key").has_value());
+}
+
+TEST_F(SqliteStoreTest, TickReplaysCompletionAfterPartialWrite)
+{
+    auto store = std::make_shared<SqliteStateStore>(path_);
+    ASSERT_TRUE(store->ok());
+    auto registry = std::make_shared<AgentRegistry>();
+    auto clock = std::make_shared<ManualClock>(1000);
+    SchedulerConfig config;
+    config.maxConcurrency = 2;
+    config.leaseMs = 1000;
+    Scheduler scheduler(store, registry, config, clock);
+
+    AgentSpec agent;
+    agent.id = "agent-1";
+    agent.runtime = "fake";
+    agent.model = "model";
+    FlowSpec spec;
+    spec.name = "replay";
+    spec.nodes = {
+        FlowNode{"root", "agent-1", {}, "fake://input", 0, 0},
+        FlowNode{"child", "agent-1", {"root"}, "fake://input", 0, 0}};
+    const Flow flow = scheduler.submitFlow(spec, {agent});
+    const auto claimed = scheduler.claim("runner-1", 1);
+    ASSERT_EQ(1u, claimed.size());
+    ASSERT_TRUE(store->tryCompleteJob(
+        claimed[0].id, "runner-1", claimed[0].leaseId,
+        true, "artifact://root", "", 1000));
+
+    // Simulate a crash after the job write but before promotion/flow status.
+    scheduler.tick();
+
+    const auto jobs = store->listJobs(flow.id);
+    ASSERT_EQ(2u, jobs.size());
+    const auto child = std::find_if(
+        jobs.begin(), jobs.end(),
+        [](const Job& job) { return job.nodeId == "child"; });
+    ASSERT_NE(jobs.end(), child);
+    EXPECT_EQ(JobStatus::Queued, child->status);
+    const auto stored = store->getFlow(flow.id);
+    ASSERT_TRUE(stored.has_value());
+    EXPECT_EQ(FlowStatus::Running, stored->status);
+}
+
 TEST_F(SqliteStoreTest, SchedulerCanUseSqliteStore)
 {
     auto store = std::make_shared<SqliteStateStore>(path_);
@@ -187,8 +256,9 @@ TEST_F(SqliteStoreTest, SchedulerCanUseSqliteStore)
     const Flow flow = scheduler.submitFlow(spec, {agent});
     const auto claimed = scheduler.claim("runner-1", 1);
     ASSERT_EQ(1u, claimed.size());
-    EXPECT_TRUE(scheduler.complete(claimed[0].id, "runner-1", true,
-                                   "artifact://result", "").accepted);
+    EXPECT_TRUE(scheduler.complete(
+        claimed[0].id, "runner-1", claimed[0].leaseId,
+        true, "artifact://result", "").accepted);
 
     const auto stored = store->getFlow(flow.id);
     ASSERT_TRUE(stored.has_value());

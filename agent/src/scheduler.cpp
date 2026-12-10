@@ -119,13 +119,12 @@ Flow Scheduler::submitFlow(const FlowSpec& spec,
     flow.status = FlowStatus::Queued;
     flow.createdAtMs = now;
     flow.updatedAtMs = now;
-    store_->createFlow(flow);
-
-    if (!idempotencyKey.empty())
-        store_->saveFlowIdempotencyKey(idempotencyKey, flow.id);
-
-    appendEvent("flow.submitted", flow.id, "",
-                "{\"nodes\":" + std::to_string(spec.nodes.size()) + "}");
+    std::vector<Job> jobs;
+    jobs.reserve(spec.nodes.size());
+    std::vector<Event> events;
+    events.push_back(makeEvent(
+        "flow.submitted", flow.id, "",
+        "{\"nodes\":" + std::to_string(spec.nodes.size()) + "}"));
 
     for (const FlowNode& node : spec.nodes) {
         const auto agent = registry_->get(node.agentId);
@@ -150,12 +149,14 @@ Flow Scheduler::submitFlow(const FlowSpec& spec,
         job.updatedAtMs = now;
         job.inputUri = node.inputUri;
         job.idempotencyKey = flow.id + "/" + node.id;
-        store_->createJob(job);
+        jobs.push_back(job);
 
         if (job.status == JobStatus::Queued)
-            appendEvent("job.queued", flow.id, job.id, queuedData(node.id));
+            events.push_back(makeEvent(
+                "job.queued", flow.id, job.id, queuedData(node.id)));
     }
 
+    store_->createFlowBundle(flow, jobs, events, idempotencyKey);
     return flow;
 }
 
@@ -228,7 +229,9 @@ std::vector<Job> Scheduler::claim(const std::string& runnerId, int slots)
             continue;
         }
 
-        if (!store_->tryMarkRunning(candidate.id, runnerId, now, config_.leaseMs))
+        const std::string leaseId = newId("lease");
+        if (!store_->tryMarkRunning(
+                candidate.id, runnerId, leaseId, now, config_.leaseMs))
             continue;
 
         const auto updated = store_->getJob(candidate.id);
@@ -255,6 +258,7 @@ std::vector<Job> Scheduler::claim(const std::string& runnerId, int slots)
 
 CompleteResult Scheduler::complete(const std::string& jobId,
                                    const std::string& runnerId,
+                                   const std::string& leaseId,
                                    bool success,
                                    const std::string& resultUri,
                                    const std::string& error)
@@ -262,7 +266,8 @@ CompleteResult Scheduler::complete(const std::string& jobId,
     std::lock_guard<std::mutex> lock(mutex_);
     const Timestamp now = clock_->nowMs();
 
-    if (!store_->tryCompleteJob(jobId, runnerId, success, resultUri, error, now))
+    if (!store_->tryCompleteJob(
+            jobId, runnerId, leaseId, success, resultUri, error, now))
         return {false, "job is not running under this runner or its lease expired"};
 
     const auto stored = store_->getJob(jobId);
@@ -278,6 +283,7 @@ CompleteResult Scheduler::complete(const std::string& jobId,
         job.availableAtMs = now + backoffMs(job.attempts);
         job.finishedAtMs = 0;
         job.leaseOwner.clear();
+        job.leaseId.clear();
         job.leaseExpiresAtMs = 0;
         job.updatedAtMs = now;
         store_->updateJob(job);
@@ -287,6 +293,7 @@ CompleteResult Scheduler::complete(const std::string& jobId,
         job.status = JobStatus::Failed;
         job.finishedAtMs = now;
         job.leaseOwner.clear();
+        job.leaseId.clear();
         job.leaseExpiresAtMs = 0;
         job.updatedAtMs = now;
         store_->updateJob(job);
@@ -298,16 +305,34 @@ CompleteResult Scheduler::complete(const std::string& jobId,
     return {true, {}};
 }
 
-bool Scheduler::heartbeatJob(const std::string& jobId, const std::string& runnerId)
+bool Scheduler::heartbeatJob(const std::string& jobId,
+                             const std::string& runnerId,
+                             const std::string& leaseId)
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    return store_->tryHeartbeatJob(jobId, runnerId, clock_->nowMs(), config_.leaseMs);
+    return store_->tryHeartbeatJob(
+        jobId, runnerId, leaseId, clock_->nowMs(), config_.leaseMs);
 }
 
 void Scheduler::tick()
 {
     std::lock_guard<std::mutex> lock(mutex_);
     reclaimExpiredLocked();
+    reconcileLocked();
+}
+
+void Scheduler::reconcileLocked()
+{
+    // Completion is split across job status, dependent promotion and flow
+    // status. Re-running the idempotent promotion/status pass makes a crash
+    // between those writes self-healing.
+    std::set<std::string> flowIds;
+    for (const Job& job : store_->listJobs())
+        flowIds.insert(job.flowId);
+    for (const std::string& flowId : flowIds) {
+        promoteDependentsLocked(flowId);
+        updateFlowStatusLocked(flowId);
+    }
 }
 
 bool Scheduler::cancelFlow(const std::string& flowId)
@@ -328,6 +353,7 @@ bool Scheduler::cancelFlow(const std::string& flowId)
         job.finishedAtMs = now;
         job.updatedAtMs = now;
         job.leaseOwner.clear();
+        job.leaseId.clear();
         job.leaseExpiresAtMs = 0;
         store_->updateJob(job);
         appendEvent("job.canceled", flowId, job.id, canceledData(job.error));
@@ -359,10 +385,10 @@ std::vector<Event> Scheduler::listEvents(const std::string& flowId,
     return store_->listEvents(flowId, afterSeq);
 }
 
-void Scheduler::appendEvent(const std::string& type,
-                            const std::string& flowId,
-                            const std::string& jobId,
-                            const std::string& dataJson)
+Event Scheduler::makeEvent(const std::string& type,
+                           const std::string& flowId,
+                           const std::string& jobId,
+                           const std::string& dataJson) const
 {
     Event event;
     event.id = newId("evt");
@@ -374,7 +400,15 @@ void Scheduler::appendEvent(const std::string& type,
     event.jobId = jobId;
     event.correlationId = flowId;
     event.dataJson = dataJson;
-    store_->appendEvent(event);
+    return event;
+}
+
+void Scheduler::appendEvent(const std::string& type,
+                            const std::string& flowId,
+                            const std::string& jobId,
+                            const std::string& dataJson)
+{
+    store_->appendEvent(makeEvent(type, flowId, jobId, dataJson));
 }
 
 void Scheduler::promoteDependentsLocked(const std::string& flowId)

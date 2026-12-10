@@ -31,6 +31,7 @@ struct Job {
     Timestamp startedAtMs = 0;
     Timestamp finishedAtMs = 0;
     std::string leaseOwner;
+    std::string leaseId;
     Timestamp leaseExpiresAtMs = 0;
     std::string inputUri;
     std::string resultUri;
