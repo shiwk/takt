@@ -180,6 +180,29 @@ TEST(TaktClientTest, RequestTimeoutBoundsSlowResponse)
     server.stop();
 }
 
+TEST(TaktClientTest, WaitHonorsOverallDeadline)
+{
+    HttpServer server(
+        "127.0.0.1", 0,
+        [](const Request&) {
+            return Response{200, "{\"flow\":{\"status\":\"queued\"},\"jobs\":[]}",
+                            "application/json", true};
+        });
+    server.start();
+    takt::sdk::ClientConfig config = configFor(server.port());
+    config.flowTimeoutSeconds = 1;
+    config.pollMs = 2500;
+    takt::sdk::Client client(config);
+    const auto started = std::chrono::steady_clock::now();
+    const auto result = client.wait("flow-1");
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started);
+    EXPECT_FALSE(result.ok);
+    EXPECT_EQ("flow timeout", result.error);
+    EXPECT_LT(elapsed.count(), 1800);
+    server.stop();
+}
+
 TEST(TaktClientTest, ExtractsOutputAndArtifactKey)
 {
     EXPECT_EQ("jobs/job-1/result.json",

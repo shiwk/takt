@@ -236,6 +236,10 @@ RuntimeResult ProcessRuntime::run(const agent::Job& job, const AbortFn& aborted)
     if (!reaped) {
         kill(pid, SIGKILL);
         waitpid(pid, &status, 0);
+    } else if (!abortedFlag && !timedOut) {
+        // The harness leader exited; make sure descendants in its process
+        // group cannot survive and keep writing after the result is read.
+        kill(-pid, SIGKILL);
     }
 
     if (abortedFlag) {

@@ -69,7 +69,8 @@ public:
 private:
     HttpResult request(const std::string& method,
                        const std::string& path,
-                       const std::string& body);
+                       const std::string& body,
+                       int timeoutMs = -1);
 
     ClientConfig config_;
 };

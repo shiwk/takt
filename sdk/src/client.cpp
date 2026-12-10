@@ -6,6 +6,7 @@
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
 
+#include <algorithm>
 #include <chrono>
 #include <stdexcept>
 #include <thread>
@@ -85,12 +86,15 @@ namespace takt
 
     HttpResult Client::request(const std::string &method,
                                const std::string &path,
-                               const std::string &body)
+                               const std::string &body,
+                               int timeoutMs)
     {
         boost::asio::io_context io;
+        const int effectiveTimeout = timeoutMs > 0
+            ? timeoutMs
+            : config_.requestTimeoutSeconds * 1000;
         http::AsyncHttpClient client(
-            io, config_.host, config_.port,
-            config_.requestTimeoutSeconds * 1000, false);
+            io, config_.host, config_.port, effectiveTimeout, false);
         HttpResult result;
         client.request(
             method, path, body,
@@ -252,7 +256,20 @@ namespace takt
                               std::chrono::seconds(config_.flowTimeoutSeconds);
         for (;;)
         {
-            const HttpResult response = get("/v1/flows/" + flowId);
+            const auto now = std::chrono::steady_clock::now();
+            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - now);
+            if (remaining.count() <= 0)
+            {
+                if (result.error.empty())
+                    result.error = "flow timeout";
+                return result;
+            }
+            const int requestTimeout = static_cast<int>(
+                std::min<long long>(remaining.count(),
+                                    config_.requestTimeoutSeconds * 1000LL));
+            const HttpResult response = request(
+                "GET", "/v1/flows/" + flowId, "", std::max(1, requestTimeout));
             if (!response.ok)
             {
                 result.error = response.error.empty()
@@ -310,13 +327,17 @@ namespace takt
                 }
             }
 
-            if (std::chrono::steady_clock::now() >= deadline)
+            const auto after = std::chrono::steady_clock::now();
+            if (after >= deadline)
             {
                 if (result.error.empty())
                     result.error = "flow timeout";
                 return result;
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(config_.pollMs));
+            const auto sleepMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - after);
+            std::this_thread::sleep_for(std::chrono::milliseconds(
+                std::min<long long>(config_.pollMs, sleepMs.count())));
         }
     }
 
