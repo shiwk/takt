@@ -217,3 +217,75 @@ TEST(TaktClientTest, ExtractsOutputAndArtifactKey)
 }
 
 } // namespace
+TEST(TaktClientTest, BuildsADagWithNamedInputsAndOutputs)
+{
+    takt::sdk::FlowSpec spec;
+    spec.name = "document-validation";
+
+    takt::sdk::FlowNodeSpec extract;
+    extract.id = "extract";
+    extract.agentId = "field-extractor";
+    extract.inputs["source"] = takt::sdk::FlowInputSpec{
+        "artifact://inputs/document-a", "", ""};
+    extract.outputs = {"fields"};
+
+    takt::sdk::FlowNodeSpec validate;
+    validate.id = "validate";
+    validate.agentId = "field-validator";
+    validate.dependsOn = {"extract"};
+    validate.inputs["fields"] = takt::sdk::FlowInputSpec{
+        "", "extract", "fields"};
+    validate.outputs = {"validation"};
+    validate.requires = {"task-envelope.v1"};
+    spec.nodes = {extract, validate};
+    spec.outputs["final"] = takt::sdk::FlowOutputSpec{"validate", "validation"};
+
+    const std::string body = takt::sdk::Client::buildFlow(
+        spec, configFor(18080), "dag/key");
+
+    EXPECT_NE(std::string::npos, body.find("\"idempotency_key\":\"dag/key\""));
+    EXPECT_NE(std::string::npos,
+              body.find("\"inputs\":{\"source\":{\"uri\":\"artifact://inputs/document-a\"}}"));
+    EXPECT_NE(std::string::npos,
+              body.find("\"inputs\":{\"fields\":{\"from_node\":\"extract\","
+                        "\"output\":\"fields\"}}"));
+    EXPECT_NE(std::string::npos,
+              body.find("\"outputs\":{\"final\":{\"from_node\":\"validate\","
+                        "\"output\":\"validation\"}}"));
+    EXPECT_NE(std::string::npos,
+              body.find("\"requires\":[\"task-envelope.v1\"]"));
+    EXPECT_NE(std::string::npos, body.find("\"agent_id\":\"field-extractor\""));
+    EXPECT_NE(std::string::npos, body.find("\"agent_id\":\"field-validator\""));
+}
+
+TEST(TaktClientTest, WaitResolvesNamedFlowOutputsRegardlessOfJobOrder)
+{
+    HttpServer server(
+        "127.0.0.1", 0,
+        [](const Request&) {
+            return Response{
+                200,
+                "{\"flow\":{\"status\":\"succeeded\",\"spec\":{"
+                "\"outputs\":{\"final\":{\"from_node\":\"validate\","
+                "\"output\":\"validation\"}}}},"
+                "\"jobs\":["
+                "{\"node_id\":\"validate\",\"status\":\"succeeded\","
+                "\"result_uri\":\"artifact://jobs/validate/result\","
+                "\"outputs\":{\"validation\":\"artifact://jobs/validate/result\"}},"
+                "{\"node_id\":\"extract\",\"status\":\"succeeded\","
+                "\"result_uri\":\"artifact://jobs/extract/result\","
+                "\"outputs\":{\"fields\":\"artifact://jobs/extract/result\"}}]}",
+                "application/json",
+                true};
+        });
+    server.start();
+
+    takt::sdk::Client client(configFor(server.port()));
+    const takt::sdk::FlowResult result = client.wait("flow-1");
+    ASSERT_TRUE(result.ok) << result.error;
+    ASSERT_EQ(1u, result.outputs.size());
+    EXPECT_EQ("artifact://jobs/validate/result", result.outputs.at("final"));
+    // The legacy shortcut still points at a real adopted result.
+    EXPECT_EQ("artifact://jobs/validate/result", result.resultUri);
+    server.stop();
+}

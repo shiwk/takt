@@ -219,47 +219,45 @@ the retention window. Per-flow `seq` is unchanged and remains the cursor for
 
 ### 6.4 TaskEnvelope
 
+Implemented by `takt/agent/include/takt/agent/task_envelope.hpp` and passed to
+every `Runtime` in the runner. Protocol version 1 is:
+
 ```json
 {
-  "task_id": "job_...",
-  "attempt": 1,
-  "lease_epoch": 7,
+  "protocol_version": 1,
   "flow_id": "flow_...",
+  "job_id": "job_...",
   "node_id": "report",
-  "agent": {
-    "id": "report-writer",
-    "runtime": "claude-code",
-    "model": "claude-opus-5-5",
-    "prompt_ref": "s3://bucket/prompts/report.md",
-    "policy": {
-      "sandbox": "workspace-write",
-      "network": "none",
-      "tools": ["Read", "Write"],
-      "max_turns": 20,
-      "wall_seconds": 600,
-      "max_children": 0,
-      "max_depth": 1
-    }
-  },
-  "input_uri": "s3://bucket/input/...",
-  "deadline_ms": 1700000600000,
-  "budget": {
+  "agent_id": "report-writer",
+  "lease_id": "lease_...",
+  "attempt": 1,
+  "goal": "report",
+  "runtime": "claude-code",
+  "model": "claude-opus-5-5",
+  "prompt_ref": "artifact://inputs/report.md",
+  "policy": {
+    "sandbox": "read-only",
+    "network": "none",
+    "tools": ["Read", "Write"],
     "max_turns": 20,
     "wall_seconds": 600,
-    "max_cost_usd": 1.5
+    "max_children": 0,
+    "max_depth": 1
   },
-  "trace": {
-    "traceparent": "00-...",
-    "correlation_id": "flow_...",
-    "causation_id": "evt_..."
-  }
+  "inputs": {"source": "artifact://inputs/report.md"},
+  "outputs": ["report"],
+  "deadline_at_ms": 1700000600000,
+  "correlation_id": "flow_..."
 }
 ```
 
-`input_uri` and `prompt_ref` are opaque. The adapter decides how to resolve
-them. Large payloads are never inlined. The `budget` block is the resolved
-subset of `agent.policy` so the adapter does not need to interpret policy
-inheritance.
+`inputs` contains the controller-resolved URIs per input name; a legacy node
+whose only input is `input_uri` exposes it as `input`. `prompt_ref` is opaque
+and the adapter decides how to resolve it. Large payloads are never inlined.
+`policy` is the resolved snapshot from submission, so the adapter does not
+need to interpret policy inheritance. A runner advertises
+`protocol_version` and `capabilities` at registration; a job whose node lists
+`requires` is only leased to a runner that advertises every listed capability.
 
 ### 6.5 ProgressEvent
 

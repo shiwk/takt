@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "takt/agent/json.hpp"
+#include "takt/http/sha256.hpp"
 
 namespace takt::runner {
 
@@ -20,42 +21,43 @@ CapsuleRuntime::CapsuleRuntime(
         throw std::invalid_argument("CapsuleRuntime requires an AgentRuntime");
 }
 
-RuntimeResult CapsuleRuntime::run(const agent::Job& job, const AbortFn& aborted)
+RuntimeResult CapsuleRuntime::run(const agent::TaskEnvelope& envelope,
+                                 const AbortFn& aborted)
 {
     if (aborted && aborted())
         return {false, {}, "aborted"};
 
     capsule::sdk::AgentSpec spec;
-    spec.id = job.agentSpecId.empty() ? job.id : job.agentSpecId;
-    spec.role = job.nodeId;
-    spec.task_type = job.runtime.empty() ? "agent" : job.runtime;
-    spec.prompt_ref = job.promptRef;
-    spec.policy.sandbox = job.policy.sandbox;
-    spec.policy.network = job.policy.network;
-    spec.policy.tools = job.policy.tools;
-    spec.policy.max_turns = job.policy.maxTurns;
-    spec.policy.wall_seconds = job.policy.wallSeconds;
-    spec.policy.max_children = job.policy.maxChildren;
-    spec.policy.max_depth = job.policy.maxDepth;
-    spec.tools = job.policy.tools;
+    spec.id = envelope.agentId.empty() ? envelope.jobId : envelope.agentId;
+    spec.role = envelope.nodeId;
+    spec.task_type = envelope.runtime.empty() ? "agent" : envelope.runtime;
+    spec.prompt_ref = envelope.promptRef;
+    spec.policy.sandbox = envelope.policy.sandbox;
+    spec.policy.network = envelope.policy.network;
+    spec.policy.tools = envelope.policy.tools;
+    spec.policy.max_turns = envelope.policy.maxTurns;
+    spec.policy.wall_seconds = envelope.policy.wallSeconds;
+    spec.policy.max_children = envelope.policy.maxChildren;
+    spec.policy.max_depth = envelope.policy.maxDepth;
+    spec.tools = envelope.policy.tools;
     spec.budget = budget_;
-    if (job.policy.maxTurns > 0)
-        spec.budget.max_steps = job.policy.maxTurns;
-    if (job.policy.wallSeconds > 0)
-        spec.budget.max_seconds = job.policy.wallSeconds;
+    if (envelope.policy.maxTurns > 0)
+        spec.budget.max_steps = envelope.policy.maxTurns;
+    if (envelope.policy.wallSeconds > 0)
+        spec.budget.max_seconds = envelope.policy.wallSeconds;
 
     capsule::sdk::AgentTask task;
-    task.goal = job.nodeId;
+    task.goal = envelope.goal;
     try {
-        task.input_json = agent::toJson(job);
+        task.input_json = agent::toJson(envelope);
     } catch (const std::exception& error) {
         return {false, {}, std::string("cannot serialize job: ") + error.what()};
     }
 
     capsule::sdk::TraceContext trace;
-    trace.trace_id = job.id;
-    trace.span_id = job.id;
-    trace.correlation_id = job.flowId;
+    trace.trace_id = envelope.jobId;
+    trace.span_id = envelope.jobId;
+    trace.correlation_id = envelope.correlationId;
 
     capsule::sdk::AgentContext context{
         tools_, budget_, trace,
@@ -76,9 +78,9 @@ RuntimeResult CapsuleRuntime::run(const agent::Job& job, const AbortFn& aborted)
         return {false, {},
                 result.error.empty() ? "capsule runtime failed" : result.error};
 
-    const std::string key = job.leaseId.empty()
-        ? "jobs/" + job.id + "/result.json"
-        : "jobs/" + job.id + "/" + job.leaseId + "/result.json";
+    const std::string key = envelope.leaseId.empty()
+        ? "jobs/" + envelope.jobId + "/result.json"
+        : "jobs/" + envelope.jobId + "/" + envelope.leaseId + "/result.json";
     if (artifacts_) {
         capsule::sdk::Artifact artifact;
         artifact.key = key;
@@ -87,7 +89,9 @@ RuntimeResult CapsuleRuntime::run(const agent::Job& job, const AbortFn& aborted)
         artifact.data = result.output_json.empty() ? "{}" : result.output_json;
         if (!artifacts_->put(artifact))
             return {false, {}, "cannot store capsule result artifact"};
-        return {true, "artifact://" + key, {}};
+        return {true, "artifact://" + key,
+                http::sha256Hex(artifact.data),
+                static_cast<std::int64_t>(artifact.data.size()), {}};
     }
 
     // Without an artifact store the result URI is still stable and useful to

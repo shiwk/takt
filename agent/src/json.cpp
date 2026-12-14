@@ -171,6 +171,65 @@ AgentSpec readAgentSpec(const rapidjson::Value& value)
     return spec;
 }
 
+void writeStringMap(rapidjson::Value& object,
+                    const char* key,
+                    const std::map<std::string, std::string>& values,
+                    Allocator& allocator)
+{
+    rapidjson::Value valuesJson(rapidjson::kObjectType);
+    for (const auto& entry : values) {
+        rapidjson::Value name(entry.first.c_str(), allocator);
+        valuesJson.AddMember(name, rapidjson::Value(
+            entry.second.c_str(), allocator), allocator);
+    }
+    rapidjson::Value name(key, allocator);
+    object.AddMember(name, valuesJson, allocator);
+}
+
+std::map<std::string, std::string> readStringMap(const rapidjson::Value& object,
+                                                 const char* key)
+{
+    std::map<std::string, std::string> result;
+    const rapidjson::Value* values = member(object, key);
+    if (!values || !values->IsObject())
+        return result;
+    for (auto it = values->MemberBegin(); it != values->MemberEnd(); ++it) {
+        if (it->value.IsString())
+            result.emplace(std::string(it->name.GetString(), it->name.GetStringLength()),
+                           std::string(it->value.GetString(), it->value.GetStringLength()));
+    }
+    return result;
+}
+
+void writeStringArray(rapidjson::Value& object,
+                     const char* key,
+                     const std::vector<std::string>& values,
+                     Allocator& allocator)
+{
+    rapidjson::Value array(rapidjson::kArrayType);
+    for (const std::string& value : values)
+        array.PushBack(rapidjson::Value(value.c_str(), allocator), allocator);
+    rapidjson::Value name(key, allocator);
+    object.AddMember(name, array, allocator);
+}
+
+std::vector<std::string> readStringArray(const rapidjson::Value& object,
+                                         const char* key)
+{
+    std::vector<std::string> result;
+    const rapidjson::Value* values = member(object, key);
+    if (!values)
+        return result;
+    if (!values->IsArray())
+        throw JsonError(std::string(key) + " must be an array");
+    for (const rapidjson::Value& value : values->GetArray()) {
+        if (!value.IsString())
+            throw JsonError(std::string(key) + " entries must be strings");
+        result.emplace_back(value.GetString(), value.GetStringLength());
+    }
+    return result;
+}
+
 void writeJob(rapidjson::Value& object, const Job& job, Allocator& allocator)
 {
     addString(object, "id", job.id, allocator);
@@ -196,8 +255,12 @@ void writeJob(rapidjson::Value& object, const Job& job, Allocator& allocator)
     addInt64(object, "finished_at_ms", job.finishedAtMs, allocator);
     addString(object, "lease_owner", job.leaseOwner, allocator);
     addString(object, "lease_id", job.leaseId, allocator);
+    addString(object, "completed_lease_id", job.completedLeaseId, allocator);
     addInt64(object, "lease_expires_at_ms", job.leaseExpiresAtMs, allocator);
     addString(object, "input_uri", job.inputUri, allocator);
+    writeStringArray(object, "requires", job.requiredCapabilities, allocator);
+    writeStringMap(object, "inputs", job.inputs, allocator);
+    writeStringMap(object, "outputs", job.outputs, allocator);
     addString(object, "result_uri", job.resultUri, allocator);
     addString(object, "error", job.error, allocator);
     addString(object, "idempotency_key", job.idempotencyKey, allocator);
@@ -234,12 +297,89 @@ Job readJob(const rapidjson::Value& value)
     job.finishedAtMs = readInt64(value, "finished_at_ms", 0);
     job.leaseOwner = readString(value, "lease_owner");
     job.leaseId = readString(value, "lease_id");
+    job.completedLeaseId = readString(value, "completed_lease_id");
     job.leaseExpiresAtMs = readInt64(value, "lease_expires_at_ms", 0);
     job.inputUri = readString(value, "input_uri");
+    job.requiredCapabilities = readStringArray(value, "requires");
+    job.inputs = readStringMap(value, "inputs");
+    job.outputs = readStringMap(value, "outputs");
     job.resultUri = readString(value, "result_uri");
     job.error = readString(value, "error");
     job.idempotencyKey = readString(value, "idempotency_key");
     return job;
+}
+
+void writeFlowInputs(rapidjson::Value& object,
+                    const std::map<std::string, FlowInputRef>& inputs,
+                    Allocator& allocator)
+{
+    rapidjson::Value values(rapidjson::kObjectType);
+    for (const auto& entry : inputs) {
+        rapidjson::Value ref(rapidjson::kObjectType);
+        if (!entry.second.uri.empty())
+            addString(ref, "uri", entry.second.uri, allocator);
+        if (!entry.second.fromNode.empty())
+            addString(ref, "from_node", entry.second.fromNode, allocator);
+        if (!entry.second.output.empty())
+            addString(ref, "output", entry.second.output, allocator);
+        rapidjson::Value name(entry.first.c_str(), allocator);
+        values.AddMember(name, ref, allocator);
+    }
+    rapidjson::Value name("inputs", allocator);
+    object.AddMember(name, values, allocator);
+}
+
+std::map<std::string, FlowInputRef> readFlowInputs(const rapidjson::Value& object)
+{
+    std::map<std::string, FlowInputRef> result;
+    const rapidjson::Value* values = member(object, "inputs");
+    if (!values || !values->IsObject())
+        return result;
+    for (auto it = values->MemberBegin(); it != values->MemberEnd(); ++it) {
+        if (!it->value.IsObject())
+            continue;
+        FlowInputRef ref;
+        ref.uri = readString(it->value, "uri");
+        ref.fromNode = readString(it->value, "from_node");
+        ref.output = readString(it->value, "output");
+        result.emplace(std::string(it->name.GetString(), it->name.GetStringLength()),
+                       std::move(ref));
+    }
+    return result;
+}
+
+void writeFlowOutputs(rapidjson::Value& object,
+                     const std::map<std::string, FlowOutputRef>& outputs,
+                     Allocator& allocator)
+{
+    rapidjson::Value values(rapidjson::kObjectType);
+    for (const auto& entry : outputs) {
+        rapidjson::Value ref(rapidjson::kObjectType);
+        addString(ref, "from_node", entry.second.fromNode, allocator);
+        addString(ref, "output", entry.second.output, allocator);
+        rapidjson::Value name(entry.first.c_str(), allocator);
+        values.AddMember(name, ref, allocator);
+    }
+    rapidjson::Value name("outputs", allocator);
+    object.AddMember(name, values, allocator);
+}
+
+std::map<std::string, FlowOutputRef> readFlowOutputs(const rapidjson::Value& object)
+{
+    std::map<std::string, FlowOutputRef> result;
+    const rapidjson::Value* values = member(object, "outputs");
+    if (!values || !values->IsObject())
+        return result;
+    for (auto it = values->MemberBegin(); it != values->MemberEnd(); ++it) {
+        if (!it->value.IsObject())
+            continue;
+        FlowOutputRef ref;
+        ref.fromNode = readString(it->value, "from_node");
+        ref.output = readString(it->value, "output");
+        result.emplace(std::string(it->name.GetString(), it->name.GetStringLength()),
+                       std::move(ref));
+    }
+    return result;
 }
 
 void writeFlowNode(rapidjson::Value& object, const FlowNode& node, Allocator& allocator)
@@ -252,6 +392,13 @@ void writeFlowNode(rapidjson::Value& object, const FlowNode& node, Allocator& al
     rapidjson::Value dependsName("depends_on", allocator);
     object.AddMember(dependsName, dependsOn, allocator);
     addString(object, "input_uri", node.inputUri, allocator);
+    writeFlowInputs(object, node.inputs, allocator);
+    rapidjson::Value outputs(rapidjson::kArrayType);
+    for (const std::string& output : node.outputs)
+        outputs.PushBack(rapidjson::Value(output.c_str(), allocator), allocator);
+    rapidjson::Value outputsName("outputs", allocator);
+    object.AddMember(outputsName, outputs, allocator);
+    writeStringArray(object, "requires", node.requiredCapabilities, allocator);
     addInt(object, "priority", node.priority, allocator);
     addInt(object, "max_attempts", node.maxAttempts, allocator);
 }
@@ -273,6 +420,17 @@ FlowNode readFlowNode(const rapidjson::Value& value)
         }
     }
     node.inputUri = readString(value, "input_uri");
+    node.inputs = readFlowInputs(value);
+    if (const rapidjson::Value* outputs = member(value, "outputs")) {
+        if (!outputs->IsArray())
+            throw JsonError("node.outputs must be an array");
+        for (const rapidjson::Value& output : outputs->GetArray()) {
+            if (!output.IsString())
+                throw JsonError("node.outputs entries must be strings");
+            node.outputs.emplace_back(output.GetString(), output.GetStringLength());
+        }
+    }
+    node.requiredCapabilities = readStringArray(value, "requires");
     node.priority = readInt(value, "priority", 0);
     node.maxAttempts = readInt(value, "max_attempts", 0);
     return node;
@@ -282,6 +440,7 @@ void writeFlowSpec(rapidjson::Value& object, const FlowSpec& spec, Allocator& al
 {
     addString(object, "name", spec.name, allocator);
     addInt(object, "max_concurrency", spec.maxConcurrency, allocator);
+    writeFlowOutputs(object, spec.outputs, allocator);
     rapidjson::Value nodes(rapidjson::kArrayType);
     for (const FlowNode& node : spec.nodes) {
         rapidjson::Value nodeValue(rapidjson::kObjectType);
@@ -299,12 +458,76 @@ FlowSpec readFlowSpec(const rapidjson::Value& value)
     FlowSpec spec;
     spec.name = readString(value, "name", "flow");
     spec.maxConcurrency = readInt(value, "max_concurrency", 0);
+    spec.outputs = readFlowOutputs(value);
     const rapidjson::Value* nodes = member(value, "nodes");
     if (!nodes || !nodes->IsArray())
         throw JsonError("flow.nodes must be an array");
     for (const rapidjson::Value& node : nodes->GetArray())
         spec.nodes.push_back(readFlowNode(node));
     return spec;
+}
+
+void writeTaskEnvelope(rapidjson::Value& object,
+                       const TaskEnvelope& task,
+                       Allocator& allocator)
+{
+    addInt(object, "protocol_version", task.protocolVersion, allocator);
+    addString(object, "flow_id", task.flowId, allocator);
+    addString(object, "job_id", task.jobId, allocator);
+    addString(object, "node_id", task.nodeId, allocator);
+    addString(object, "agent_id", task.agentId, allocator);
+    addString(object, "lease_id", task.leaseId, allocator);
+    addInt(object, "attempt", task.attempt, allocator);
+    addString(object, "goal", task.goal, allocator);
+    addString(object, "runtime", task.runtime, allocator);
+    addString(object, "model", task.model, allocator);
+    addString(object, "prompt_ref", task.promptRef, allocator);
+    rapidjson::Value policy(rapidjson::kObjectType);
+    writePolicy(policy, task.policy, allocator);
+    rapidjson::Value policyName("policy", allocator);
+    object.AddMember(policyName, policy, allocator);
+    writeStringMap(object, "inputs", task.inputs, allocator);
+    rapidjson::Value outputs(rapidjson::kArrayType);
+    for (const std::string& output : task.outputs)
+        outputs.PushBack(rapidjson::Value(output.c_str(), allocator), allocator);
+    rapidjson::Value outputsName("outputs", allocator);
+    object.AddMember(outputsName, outputs, allocator);
+    addInt64(object, "deadline_at_ms", task.deadlineAtMs, allocator);
+    addString(object, "correlation_id", task.correlationId, allocator);
+}
+
+TaskEnvelope readTaskEnvelope(const rapidjson::Value& value)
+{
+    if (!value.IsObject())
+        throw JsonError("task envelope must be an object");
+
+    TaskEnvelope task;
+    task.protocolVersion = readInt(value, "protocol_version", 0);
+    task.flowId = readString(value, "flow_id");
+    task.jobId = readString(value, "job_id");
+    task.nodeId = readString(value, "node_id");
+    task.agentId = readString(value, "agent_id");
+    task.leaseId = readString(value, "lease_id");
+    task.attempt = readInt(value, "attempt", 0);
+    task.goal = readString(value, "goal");
+    task.runtime = readString(value, "runtime");
+    task.model = readString(value, "model");
+    task.promptRef = readString(value, "prompt_ref");
+    if (const rapidjson::Value* policy = member(value, "policy"))
+        task.policy = readPolicy(*policy);
+    task.inputs = readStringMap(value, "inputs");
+    if (const rapidjson::Value* outputs = member(value, "outputs")) {
+        if (!outputs->IsArray())
+            throw JsonError("task.outputs must be an array");
+        for (const rapidjson::Value& output : outputs->GetArray()) {
+            if (!output.IsString())
+                throw JsonError("task.outputs entries must be strings");
+            task.outputs.emplace_back(output.GetString(), output.GetStringLength());
+        }
+    }
+    task.deadlineAtMs = readInt64(value, "deadline_at_ms", 0);
+    task.correlationId = readString(value, "correlation_id");
+    return task;
 }
 
 void writeFlow(rapidjson::Value& object, const Flow& flow, Allocator& allocator)
@@ -397,6 +620,8 @@ void writeRunnerInfo(rapidjson::Value& object, const RunnerInfo& runner, Allocat
     addString(object, "id", runner.id, allocator);
     addInt(object, "slots", runner.slots, allocator);
     addString(object, "runtime", runner.runtime, allocator);
+    addInt(object, "protocol_version", runner.protocolVersion, allocator);
+    writeStringArray(object, "capabilities", runner.capabilities, allocator);
     addInt64(object, "last_heartbeat_ms", runner.lastHeartbeatMs, allocator);
 }
 
@@ -408,6 +633,8 @@ RunnerInfo readRunnerInfo(const rapidjson::Value& value)
     runner.id = readString(value, "id");
     runner.slots = readInt(value, "slots", 1);
     runner.runtime = readString(value, "runtime");
+    runner.protocolVersion = readInt(value, "protocol_version", 0);
+    runner.capabilities = readStringArray(value, "capabilities");
     runner.lastHeartbeatMs = readInt64(value, "last_heartbeat_ms", 0);
     return runner;
 }
@@ -473,6 +700,18 @@ std::string toJson(const Flow& flow)
     return encode([&flow](rapidjson::Document& document, Allocator& allocator) {
         writeFlow(document, flow, allocator);
     });
+}
+
+std::string toJson(const TaskEnvelope& task)
+{
+    return encode([&task](rapidjson::Document& document, Allocator& allocator) {
+        writeTaskEnvelope(document, task, allocator);
+    });
+}
+
+TaskEnvelope taskEnvelopeFromJson(const rapidjson::Value& value)
+{
+    return readTaskEnvelope(value);
 }
 
 std::string toJson(const Event& event)
@@ -561,6 +800,12 @@ std::int64_t jsonInt64(const rapidjson::Value& object,
                        std::int64_t fallback)
 {
     return readInt64(object, key, fallback);
+}
+
+std::vector<std::string> jsonStringArray(const rapidjson::Value& object,
+                                         const char* key)
+{
+    return readStringArray(object, key);
 }
 
 bool jsonBool(const rapidjson::Value& object, const char* key, bool fallback)

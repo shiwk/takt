@@ -320,7 +320,7 @@ TEST(SchedulerTest, HigherPriorityIsClaimedFirst)
     spec.nodes.push_back(makeNode("low", "worker", {}, "fake://ok", 0));
     spec.nodes.push_back(makeNode("high", "worker", {}, "fake://ok", 10));
 
-    fixture.submit(spec, {makeAgent("worker")});
+    const Flow flow = fixture.submit(spec, {makeAgent("worker")});
     const auto claimed = fixture.claim("runner", 1);
     ASSERT_EQ(1u, claimed.size());
     EXPECT_EQ("high", claimed[0].nodeId);
@@ -521,6 +521,34 @@ TEST(SchedulerTest, ClaimMatchesRegisteredRuntime)
     EXPECT_EQ("capsule-node", capsuleJobs[0].nodeId);
 }
 
+TEST(SchedulerTest, CompletionReceiptIsIdempotent)
+{
+    Fixture fixture;
+    FlowSpec spec;
+    spec.name = "receipt";
+    spec.nodes.push_back(makeNode("only", "worker"));
+    const Flow flow = fixture.submit(spec, {makeAgent("worker")});
+    const auto claimed = fixture.claim("runner");
+    ASSERT_EQ(1u, claimed.size());
+
+    const auto first = fixture.scheduler->complete(
+        claimed[0].id, "runner", claimed[0].leaseId, true,
+        "artifact://result", "");
+    ASSERT_TRUE(first.accepted) << first.reason;
+    const auto eventsBefore = fixture.scheduler->listEvents(flow.id);
+    const auto replay = fixture.scheduler->complete(
+        claimed[0].id, "runner", claimed[0].leaseId, true,
+        "artifact://result", "");
+    EXPECT_TRUE(replay.accepted) << replay.reason;
+    const auto eventsAfter = fixture.scheduler->listEvents(flow.id);
+    EXPECT_EQ(eventsBefore.size(), eventsAfter.size());
+
+    const auto conflict = fixture.scheduler->complete(
+        claimed[0].id, "runner", claimed[0].leaseId, true,
+        "artifact://different", "");
+    EXPECT_FALSE(conflict.accepted);
+}
+
 TEST(SchedulerTest, IdempotencyKeyReturnsTheOriginalFlow)
 {
     Fixture fixture;
@@ -602,4 +630,187 @@ TEST(SchedulerTest, SubmitCopiesAgentSpecPolicyToJob)
     EXPECT_EQ(45, jobs[0].policy.wallSeconds);
     EXPECT_EQ(2, jobs[0].policy.maxChildren);
     EXPECT_EQ(2, jobs[0].policy.maxDepth);
+}
+
+TEST(SchedulerTest, ResolvesNamedInputsFromAdoptedPredecessorOutput)
+{
+    Fixture fixture;
+    FlowSpec spec;
+    spec.name = "document-validation";
+
+    FlowNode extract;
+    extract.id = "extract";
+    extract.agentId = "worker";
+    extract.inputUri = "fake://ok";
+    extract.outputs = {"fields"};
+
+    FlowNode validate;
+    validate.id = "validate";
+    validate.agentId = "worker";
+    validate.dependsOn = {"extract"};
+    validate.inputs["fields"] = FlowInputRef{"", "extract", "fields"};
+    validate.outputs = {"validation"};
+
+    spec.nodes = {extract, validate};
+    spec.outputs["final"] = FlowOutputRef{"validate", "validation"};
+
+    const Flow flow = fixture.submit(spec, {makeAgent("worker")});
+
+    auto claimed = fixture.claim("runner");
+    ASSERT_EQ(1u, claimed.size());
+    EXPECT_EQ("extract", claimed[0].nodeId);
+    EXPECT_EQ("fake://ok", claimed[0].inputs.at("input"));
+
+    const CompleteResult first = fixture.scheduler->complete(
+        claimed[0].id, "runner", claimed[0].leaseId, true,
+        "artifact://jobs/extract/result", "");
+    ASSERT_TRUE(first.accepted) << first.reason;
+
+    const auto afterFirst = fixture.scheduler->listJobs(flow.id);
+    const auto extractJob = findByNode(afterFirst, "extract");
+    ASSERT_TRUE(extractJob.has_value());
+    EXPECT_EQ("artifact://jobs/extract/result", extractJob->outputs.at("fields"));
+
+    claimed = fixture.claim("runner");
+    ASSERT_EQ(1u, claimed.size());
+    EXPECT_EQ("validate", claimed[0].nodeId);
+    ASSERT_EQ(1u, claimed[0].inputs.size());
+    EXPECT_EQ("artifact://jobs/extract/result",
+              claimed[0].inputs.at("fields"));
+
+    const CompleteResult second = fixture.scheduler->complete(
+        claimed[0].id, "runner", claimed[0].leaseId, true,
+        "artifact://jobs/validate/result", "");
+    ASSERT_TRUE(second.accepted) << second.reason;
+
+    const auto finalJobs = fixture.scheduler->listJobs(flow.id);
+    const auto validateJob = findByNode(finalJobs, "validate");
+    ASSERT_TRUE(validateJob.has_value());
+    EXPECT_EQ("artifact://jobs/validate/result",
+              validateJob->outputs.at("validation"));
+    EXPECT_EQ(FlowStatus::Succeeded,
+              fixture.scheduler->getFlow(flow.id)->status);
+}
+
+TEST(SchedulerTest, BackfillsAdoptedOutputsForALegacyCompletion)
+{
+    Fixture fixture;
+    FlowSpec spec;
+    spec.name = "legacy-output";
+
+    FlowNode root;
+    root.id = "root";
+    root.agentId = "worker";
+    root.outputs = {"fields"};
+
+    FlowNode child;
+    child.id = "child";
+    child.agentId = "worker";
+    child.dependsOn = {"root"};
+    child.inputs["fields"] = FlowInputRef{"", "root", "fields"};
+
+    spec.nodes = {root, child};
+    const Flow flow = fixture.submit(spec, {makeAgent("worker")});
+
+    auto claimed = fixture.claim("runner");
+    ASSERT_EQ(1u, claimed.size());
+
+    // A writer that predates named outputs records success without an output
+    // map. Reconcile adopts its result URI under the declared names.
+    ASSERT_TRUE(fixture.store->tryCompleteJob(
+        claimed[0].id, "runner", claimed[0].leaseId, true,
+        "artifact://jobs/root/result", {}, "", 1700000000100));
+    fixture.scheduler->tick();
+
+    const auto jobs = fixture.scheduler->listJobs(flow.id);
+    const auto rootJob = findByNode(jobs, "root");
+    ASSERT_TRUE(rootJob.has_value());
+    EXPECT_EQ("artifact://jobs/root/result", rootJob->outputs.at("fields"));
+
+    claimed = fixture.claim("runner");
+    ASSERT_EQ(1u, claimed.size());
+    EXPECT_EQ("child", claimed[0].nodeId);
+    EXPECT_EQ("artifact://jobs/root/result", claimed[0].inputs.at("fields"));
+}
+
+TEST(SchedulerTest, LeavesADependentUnclaimedWhileItsInputIsMissing)
+{
+    Fixture fixture;
+    FlowSpec spec;
+    spec.name = "missing-output";
+
+    FlowNode root;
+    root.id = "root";
+    root.agentId = "worker";
+    root.outputs = {"fields"};
+
+    FlowNode child;
+    child.id = "child";
+    child.agentId = "worker";
+    child.dependsOn = {"root"};
+    child.inputs["fields"] = FlowInputRef{"", "root", "fields"};
+
+    spec.nodes = {root, child};
+    const Flow flow = fixture.submit(spec, {makeAgent("worker")});
+
+    auto claimed = fixture.claim("runner");
+    ASSERT_EQ(1u, claimed.size());
+
+    // Corrupted state: success without a result URI and without outputs.
+    ASSERT_TRUE(fixture.store->tryCompleteJob(
+        claimed[0].id, "runner", claimed[0].leaseId, true,
+        "", {}, "", 1700000000100));
+    fixture.scheduler->tick();
+
+    EXPECT_TRUE(fixture.claim("runner").empty());
+    const auto jobs = fixture.scheduler->listJobs(flow.id);
+    const auto childJob = findByNode(jobs, "child");
+    ASSERT_TRUE(childJob.has_value());
+    EXPECT_EQ(JobStatus::Queued, childJob->status);
+}
+
+TEST(SchedulerTest, RejectsSuccessWithoutDeclaredOutputs)
+{
+    Fixture fixture;
+    FlowSpec spec;
+    spec.name = "declared-output";
+
+    FlowNode root;
+    root.id = "root";
+    root.agentId = "worker";
+    root.outputs = {"fields"};
+    spec.nodes = {root};
+
+    fixture.submit(spec, {makeAgent("worker")});
+    auto claimed = fixture.claim("runner");
+    ASSERT_EQ(1u, claimed.size());
+
+    const CompleteResult result = fixture.scheduler->complete(
+        claimed[0].id, "runner", claimed[0].leaseId, true, "", "");
+    EXPECT_FALSE(result.accepted);
+    EXPECT_NE(std::string::npos, result.reason.find("result_uri"));
+}
+
+TEST(SchedulerTest, RunnerWithoutRequiredCapabilityCannotClaim)
+{
+    Fixture fixture;
+    fixture.store->upsertRunner(
+        {"plain-runner", 1, "fake", 1, {"task-envelope.v1"}, 0});
+
+    FlowSpec spec;
+    spec.name = "capability-gated";
+    FlowNode node;
+    node.id = "root";
+    node.agentId = "worker";
+    node.requiredCapabilities = {"gpu"};
+    spec.nodes = {node};
+
+    fixture.submit(spec, {makeAgent("worker")});
+    EXPECT_TRUE(fixture.claim("plain-runner").empty());
+
+    fixture.store->upsertRunner(
+        {"plain-runner", 1, "fake", 1, {"task-envelope.v1", "gpu"}, 0});
+    const auto claimed = fixture.claim("plain-runner");
+    ASSERT_EQ(1u, claimed.size());
+    EXPECT_EQ("root", claimed[0].nodeId);
 }

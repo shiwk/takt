@@ -2,6 +2,7 @@
 
 #include "capsule/agent.hpp"
 #include "capsule/artifact.hpp"
+#include "takt/http/sha256.hpp"
 #include "takt/runner/capsule_runtime.hpp"
 
 #include <memory>
@@ -136,7 +137,7 @@ TEST(TaktCapsuleRuntimeTest, MapsJobAndStoresResultArtifact)
     takt::runner::CapsuleRuntime runtime(
         std::make_shared<EchoRuntime>(), artifacts);
 
-    const auto result = runtime.run(makeJob(), []() { return false; });
+    const auto result = runtime.run(takt::agent::taskEnvelopeFromJob(makeJob()), []() { return false; });
     ASSERT_TRUE(result.success) << result.error;
     EXPECT_EQ("artifact://jobs/job-1/result.json", result.resultUri);
 
@@ -144,6 +145,8 @@ TEST(TaktCapsuleRuntimeTest, MapsJobAndStoresResultArtifact)
     ASSERT_TRUE(artifacts->get("jobs/job-1/result.json", artifact));
     EXPECT_NE(std::string::npos, artifact.data.find("job-1"));
     EXPECT_EQ("application/json", artifact.content_type);
+    EXPECT_EQ(takt::http::sha256Hex(artifact.data), result.sha256);
+    EXPECT_EQ(static_cast<std::int64_t>(artifact.data.size()), result.size);
 }
 
 TEST(TaktCapsuleRuntimeTest, ResultKeyIncludesLeaseId)
@@ -153,7 +156,7 @@ TEST(TaktCapsuleRuntimeTest, ResultKeyIncludesLeaseId)
         std::make_shared<EchoRuntime>(), artifacts);
     auto job = makeJob();
     job.leaseId = "lease-1";
-    const auto result = runtime.run(job, []() { return false; });
+    const auto result = runtime.run(takt::agent::taskEnvelopeFromJob(job), []() { return false; });
     ASSERT_TRUE(result.success) << result.error;
     EXPECT_EQ("artifact://jobs/job-1/lease-1/result.json", result.resultUri);
 }
@@ -163,7 +166,7 @@ TEST(TaktCapsuleRuntimeTest, PropagatesAgentSpecAndPolicy)
     auto capturing = std::make_shared<CapturingRuntime>();
     takt::runner::CapsuleRuntime runtime(capturing);
 
-    const auto result = runtime.run(makeJob(), []() { return false; });
+    const auto result = runtime.run(takt::agent::taskEnvelopeFromJob(makeJob()), []() { return false; });
     ASSERT_TRUE(result.success) << result.error;
 
     EXPECT_EQ("agent-1", capturing->lastSpec.id);
@@ -185,7 +188,7 @@ TEST(TaktCapsuleRuntimeTest, PropagatesAgentSpecAndPolicy)
 TEST(TaktCapsuleRuntimeTest, PropagatesAgentFailure)
 {
     takt::runner::CapsuleRuntime runtime(std::make_shared<FailingRuntime>());
-    const auto result = runtime.run(makeJob(), []() { return false; });
+    const auto result = runtime.run(takt::agent::taskEnvelopeFromJob(makeJob()), []() { return false; });
     EXPECT_FALSE(result.success);
     EXPECT_EQ("agent failed", result.error);
 }
@@ -193,7 +196,7 @@ TEST(TaktCapsuleRuntimeTest, PropagatesAgentFailure)
 TEST(TaktCapsuleRuntimeTest, HonorsAbortBeforeRun)
 {
     takt::runner::CapsuleRuntime runtime(std::make_shared<EchoRuntime>());
-    const auto result = runtime.run(makeJob(), []() { return true; });
+    const auto result = runtime.run(takt::agent::taskEnvelopeFromJob(makeJob()), []() { return true; });
     EXPECT_FALSE(result.success);
     EXPECT_EQ("aborted", result.error);
 }
@@ -201,7 +204,7 @@ TEST(TaktCapsuleRuntimeTest, HonorsAbortBeforeRun)
 TEST(TaktCapsuleRuntimeTest, NoArtifactStoreUsesCapsuleUri)
 {
     takt::runner::CapsuleRuntime runtime(std::make_shared<EchoRuntime>());
-    const auto result = runtime.run(makeJob(), []() { return false; });
+    const auto result = runtime.run(takt::agent::taskEnvelopeFromJob(makeJob()), []() { return false; });
     ASSERT_TRUE(result.success) << result.error;
     EXPECT_EQ("capsule://jobs/job-1/result.json", result.resultUri);
 }
@@ -211,7 +214,7 @@ TEST(TaktCapsuleRuntimeTest, ArtifactStoreFailureFailsJob)
     auto artifacts = std::make_shared<FailingArtifactStore>();
     takt::runner::CapsuleRuntime runtime(
         std::make_shared<EchoRuntime>(), artifacts);
-    const auto result = runtime.run(makeJob(), []() { return false; });
+    const auto result = runtime.run(takt::agent::taskEnvelopeFromJob(makeJob()), []() { return false; });
     EXPECT_FALSE(result.success);
     EXPECT_NE(std::string::npos, result.error.find("artifact"));
 }
@@ -221,7 +224,7 @@ TEST(TaktCapsuleRuntimeTest, EmptyOutputStoresEmptyObject)
     auto artifacts = std::make_shared<capsule::sdk::MemoryArtifactStore>();
     takt::runner::CapsuleRuntime runtime(
         std::make_shared<EmptyRuntime>(), artifacts);
-    const auto result = runtime.run(makeJob(), []() { return false; });
+    const auto result = runtime.run(takt::agent::taskEnvelopeFromJob(makeJob()), []() { return false; });
     ASSERT_TRUE(result.success) << result.error;
 
     capsule::sdk::Artifact artifact;
@@ -232,7 +235,7 @@ TEST(TaktCapsuleRuntimeTest, EmptyOutputStoresEmptyObject)
 TEST(TaktCapsuleRuntimeTest, RuntimeExceptionFailsJob)
 {
     takt::runner::CapsuleRuntime runtime(std::make_shared<ThrowingRuntime>());
-    const auto result = runtime.run(makeJob(), []() { return false; });
+    const auto result = runtime.run(takt::agent::taskEnvelopeFromJob(makeJob()), []() { return false; });
     EXPECT_FALSE(result.success);
     EXPECT_NE(std::string::npos, result.error.find("runtime exploded"));
 }
@@ -243,7 +246,8 @@ TEST(TaktCapsuleRuntimeTest, AbortAfterRunFailsJob)
     takt::runner::CapsuleRuntime runtime(
         std::make_shared<AbortingRuntime>(&aborted));
     const auto result = runtime.run(
-        makeJob(), [&aborted]() { return aborted; });
+        takt::agent::taskEnvelopeFromJob(makeJob()),
+        [&aborted]() { return aborted; });
     EXPECT_FALSE(result.success);
     EXPECT_EQ("aborted", result.error);
 }
@@ -255,7 +259,7 @@ TEST(TaktCapsuleRuntimeTest, EmptyPolicyUsesDefaultBudget)
 
     takt::agent::Job job = makeJob();
     job.policy = takt::agent::Policy{};
-    const auto result = runtime.run(job, []() { return false; });
+    const auto result = runtime.run(takt::agent::taskEnvelopeFromJob(job), []() { return false; });
     ASSERT_TRUE(result.success) << result.error;
 
     EXPECT_EQ(16, capturing->lastSpec.budget.max_steps);

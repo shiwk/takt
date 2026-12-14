@@ -148,6 +148,13 @@ Flow Scheduler::submitFlow(const FlowSpec& spec,
         job.createdAtMs = now;
         job.updatedAtMs = now;
         job.inputUri = node.inputUri;
+        job.requiredCapabilities = node.requiredCapabilities;
+        if (!node.inputUri.empty())
+            job.inputs["input"] = node.inputUri;
+        for (const auto& input : node.inputs) {
+            if (!input.second.uri.empty())
+                job.inputs[input.first] = input.second.uri;
+        }
         job.idempotencyKey = flow.id + "/" + node.id;
         jobs.push_back(job);
 
@@ -170,9 +177,12 @@ std::vector<Job> Scheduler::claim(const std::string& runnerId, int slots)
         return {};
 
     std::string runnerRuntime;
+    std::set<std::string> runnerCapabilities;
     for (const RunnerInfo& runner : store_->listRunners()) {
         if (runner.id == runnerId) {
             runnerRuntime = runner.runtime;
+            runnerCapabilities.insert(runner.capabilities.begin(),
+                                      runner.capabilities.end());
             break;
         }
     }
@@ -201,6 +211,15 @@ std::vector<Job> Scheduler::claim(const std::string& runnerId, int slots)
             && job.attempts < job.maxAttempts) {
             if (!runnerRuntime.empty() && !job.runtime.empty()
                 && job.runtime != runnerRuntime)
+                continue;
+            bool hasCapabilities = true;
+            for (const std::string& required : job.requiredCapabilities) {
+                if (!runnerCapabilities.count(required)) {
+                    hasCapabilities = false;
+                    break;
+                }
+            }
+            if (!hasCapabilities)
                 continue;
             candidates.push_back(job);
         }
@@ -240,6 +259,12 @@ std::vector<Job> Scheduler::claim(const std::string& runnerId, int slots)
             continue;
         }
 
+        // A downstream job becomes claimable only when every named input can
+        // be resolved from an adopted predecessor output.
+        std::map<std::string, std::string> resolvedInputs;
+        if (!flow || !resolveInputsLocked(*flow, candidate, all, resolvedInputs))
+            continue;
+
         const std::string leaseId = newId("lease");
         if (!store_->tryMarkRunning(
                 candidate.id, runnerId, leaseId, now, config_.leaseMs))
@@ -249,7 +274,11 @@ std::vector<Job> Scheduler::claim(const std::string& runnerId, int slots)
         if (!updated)
             continue;
 
-        claimed.push_back(*updated);
+        Job claimedJob = *updated;
+        claimedJob.inputs = resolvedInputs;
+        store_->updateJob(claimedJob);
+
+        claimed.push_back(claimedJob);
         touchedFlows.insert(updated->flowId);
         ++runningTotal;
         ++runningByRuntime[updated->runtime];
@@ -277,8 +306,35 @@ CompleteResult Scheduler::complete(const std::string& jobId,
     std::lock_guard<std::mutex> lock(mutex_);
     const Timestamp now = clock_->nowMs();
 
+    const auto existing = store_->getJob(jobId);
+    if (existing && isTerminal(existing->status)
+        && !existing->completedLeaseId.empty()
+        && existing->completedLeaseId == leaseId) {
+        const bool acceptedSuccess = existing->status == JobStatus::Succeeded;
+        const std::string acceptedResult = acceptedSuccess ? existing->resultUri : "";
+        const std::string acceptedError = acceptedSuccess ? "" : existing->error;
+        if (acceptedSuccess == success && acceptedResult == resultUri
+            && acceptedError == error)
+            return {true, {}};
+        return {false, "completion receipt conflicts with the accepted result"};
+    }
+
+    // The adopted outputs of a successful attempt are the attempt's result
+    // URI under each declared name. A node that declares outputs must not
+    // report success without one; otherwise downstream input resolution would
+    // silently accept an empty value.
+    std::map<std::string, std::string> outputs;
+    const auto flow = existing ? store_->getFlow(existing->flowId) : std::nullopt;
+    const FlowNode* node = flow ? findNode(flow->spec, existing->nodeId) : nullptr;
+    if (success && node) {
+        for (const std::string& name : node->outputs)
+            outputs[name] = resultUri;
+        if (!outputs.empty() && resultUri.empty())
+            return {false, "job declares outputs but reported no result_uri"};
+    }
+
     if (!store_->tryCompleteJob(
-            jobId, runnerId, leaseId, success, resultUri, error, now))
+            jobId, runnerId, leaseId, success, resultUri, outputs, error, now))
         return {false, "job is not running under this runner or its lease expired"};
 
     const auto stored = store_->getJob(jobId);
@@ -295,6 +351,7 @@ CompleteResult Scheduler::complete(const std::string& jobId,
         job.finishedAtMs = 0;
         job.leaseOwner.clear();
         job.leaseId.clear();
+        job.completedLeaseId.clear();
         job.leaseExpiresAtMs = 0;
         job.updatedAtMs = now;
         store_->updateJob(job);
@@ -305,6 +362,7 @@ CompleteResult Scheduler::complete(const std::string& jobId,
         job.finishedAtMs = now;
         job.leaseOwner.clear();
         job.leaseId.clear();
+        job.completedLeaseId.clear();
         job.leaseExpiresAtMs = 0;
         job.updatedAtMs = now;
         store_->updateJob(job);
@@ -337,11 +395,49 @@ void Scheduler::reconcileLocked()
     // Completion is split across job status, dependent promotion and flow
     // status. Re-running the idempotent promotion/status pass makes a crash
     // between those writes self-healing.
+    const Timestamp now = clock_->nowMs();
+    for (const Job& stored : store_->listJobs()) {
+        if (stored.status != JobStatus::Failed
+            || stored.attempts >= stored.maxAttempts)
+            continue;
+        const auto flow = store_->getFlow(stored.flowId);
+        if (!flow || isTerminal(flow->status))
+            continue;
+        Job retry = stored;
+        retry.status = JobStatus::Queued;
+        retry.availableAtMs = now + backoffMs(retry.attempts);
+        retry.leaseOwner.clear();
+        retry.leaseId.clear();
+        retry.completedLeaseId.clear();
+        retry.leaseExpiresAtMs = 0;
+        retry.finishedAtMs = 0;
+        retry.updatedAtMs = now;
+        store_->updateJob(retry);
+        appendEvent("job.retry_scheduled", retry.flowId, retry.id,
+                    retryData(retry.attempts, retry.availableAtMs, retry.error));
+    }
+
     for (const Flow& flow : store_->listFlows()) {
         const auto jobs = store_->listJobs(flow.id);
         if (isTerminal(flow.status))
             continue;
         if (jobs.size() != flow.spec.nodes.size()) {
+            for (const Job& stored : jobs) {
+                if (isTerminal(stored.status))
+                    continue;
+                Job canceled = stored;
+                canceled.status = JobStatus::Canceled;
+                canceled.error = "incomplete flow";
+                canceled.finishedAtMs = clock_->nowMs();
+                canceled.updatedAtMs = clock_->nowMs();
+                canceled.leaseOwner.clear();
+                canceled.leaseId.clear();
+                canceled.completedLeaseId.clear();
+                canceled.leaseExpiresAtMs = 0;
+                store_->updateJob(canceled);
+                appendEvent("job.canceled", canceled.flowId, canceled.id,
+                            canceledData(canceled.error));
+            }
             Flow failed = flow;
             failed.status = FlowStatus::Failed;
             failed.updatedAtMs = clock_->nowMs();
@@ -352,6 +448,49 @@ void Scheduler::reconcileLocked()
         }
         promoteDependentsLocked(flow.id);
         updateFlowStatusLocked(flow.id);
+    }
+
+    // A crash can persist a terminal job/flow and lose its event. Re-add only
+    // missing terminal events; existing events are never duplicated.
+    for (const Flow& flow : store_->listFlows()) {
+        const auto jobs = store_->listJobs(flow.id);
+        const auto events = store_->listEvents(flow.id, 0);
+        std::set<std::string> eventKeys;
+        for (const Event& event : events)
+            eventKeys.insert(event.type + "|" + event.jobId);
+        for (const Job& job : jobs) {
+            if (!isTerminal(job.status))
+                continue;
+            const FlowNode* node = findNode(flow.spec, job.nodeId);
+            if (job.status == JobStatus::Succeeded && node
+                && !node->outputs.empty() && !job.resultUri.empty()) {
+                bool missing = false;
+                Job repaired = job;
+                for (const std::string& name : node->outputs) {
+                    if (repaired.outputs.emplace(name, job.resultUri).second)
+                        missing = true;
+                }
+                if (missing) {
+                    repaired.updatedAtMs = clock_->nowMs();
+                    store_->updateJob(repaired);
+                }
+            }
+            const std::string type = std::string("job.") + jobStatusName(job.status);
+            if (eventKeys.count(type + "|" + job.id))
+                continue;
+            if (job.status == JobStatus::Succeeded)
+                appendEvent(type, job.flowId, job.id, succeededData(job.resultUri));
+            else if (job.status == JobStatus::Failed)
+                appendEvent(type, job.flowId, job.id, failedData(job.error));
+            else
+                appendEvent(type, job.flowId, job.id, canceledData(job.error));
+        }
+        if (isTerminal(flow.status)) {
+            const std::string flowType =
+                std::string("flow.") + flowStatusName(flow.status);
+            if (!eventKeys.count(flowType + "|"))
+                appendEvent(flowType, flow.id, "", "{}");
+        }
     }
 }
 
@@ -374,6 +513,7 @@ bool Scheduler::cancelFlow(const std::string& flowId)
         job.updatedAtMs = now;
         job.leaseOwner.clear();
         job.leaseId.clear();
+        job.completedLeaseId.clear();
         job.leaseExpiresAtMs = 0;
         store_->updateJob(job);
         appendEvent("job.canceled", flowId, job.id, canceledData(job.error));
@@ -429,6 +569,41 @@ void Scheduler::appendEvent(const std::string& type,
                             const std::string& dataJson)
 {
     store_->appendEvent(makeEvent(type, flowId, jobId, dataJson));
+}
+
+bool Scheduler::resolveInputsLocked(const Flow& flow,
+                                    const Job& job,
+                                    const std::vector<Job>& jobs,
+                                    std::map<std::string, std::string>& inputs) const
+{
+    const FlowNode* node = findNode(flow.spec, job.nodeId);
+    if (!node)
+        return false;
+
+    inputs.clear();
+    for (const auto& input : node->inputs) {
+        if (!input.second.uri.empty()) {
+            inputs[input.first] = input.second.uri;
+            continue;
+        }
+        const Job* predecessor = nullptr;
+        for (const Job& candidate : jobs) {
+            if (candidate.flowId == job.flowId
+                && candidate.nodeId == input.second.fromNode) {
+                predecessor = &candidate;
+                break;
+            }
+        }
+        if (!predecessor || predecessor->status != JobStatus::Succeeded)
+            return false;
+        const auto output = predecessor->outputs.find(input.second.output);
+        if (output == predecessor->outputs.end() || output->second.empty())
+            return false;
+        inputs[input.first] = output->second;
+    }
+    if (!node->inputUri.empty())
+        inputs["input"] = node->inputUri;
+    return true;
 }
 
 void Scheduler::promoteDependentsLocked(const std::string& flowId)

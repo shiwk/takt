@@ -18,7 +18,7 @@ public:
         std::shared_ptr<capsule::sdk::ArtifactStore> artifacts = nullptr,
         capsule::sdk::Budget budget = capsule::sdk::Budget());
 
-    RuntimeResult run(const agent::Job& job, const AbortFn& aborted) override;
+    RuntimeResult run(const agent::TaskEnvelope& task, const AbortFn& aborted) override;
 
 private:
     std::shared_ptr<capsule::sdk::AgentRuntime> runtime_;

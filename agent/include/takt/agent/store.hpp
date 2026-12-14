@@ -17,6 +17,10 @@ struct RunnerInfo {
     std::string id;
     int slots = 1;
     std::string runtime;
+    // Execution contract version implemented by the runner. Zero means the
+    // runner predates versioned task envelopes.
+    int protocolVersion = 0;
+    std::vector<std::string> capabilities;
     Timestamp lastHeartbeatMs = 0;
 };
 
@@ -61,11 +65,14 @@ public:
 
     // Running -> Succeeded/Failed, only for the current lease owner and only
     // before the lease expires.
+    // outputs maps each declared output name to the adopted URI. It is
+    // recorded in the same transaction as the completion receipt.
     virtual bool tryCompleteJob(const std::string& jobId,
                                 const std::string& runnerId,
                                 const std::string& leaseId,
                                 bool success,
                                 const std::string& resultUri,
+                                const std::map<std::string, std::string>& outputs,
                                 const std::string& error,
                                 Timestamp nowMs) = 0;
 
@@ -116,6 +123,7 @@ public:
                         const std::string& leaseId,
                         bool success,
                         const std::string& resultUri,
+                        const std::map<std::string, std::string>& outputs,
                         const std::string& error,
                         Timestamp nowMs) override;
     bool tryHeartbeatJob(const std::string& jobId,

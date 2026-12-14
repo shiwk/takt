@@ -16,6 +16,7 @@ ValidationResult validateFlow(const FlowSpec& spec, const AgentRegistry& registr
 
     std::set<std::string> ids;
     std::map<std::string, std::size_t> indexById;
+    std::map<std::string, std::set<std::string>> outputsById;
     for (std::size_t i = 0; i < spec.nodes.size(); ++i) {
         const FlowNode& node = spec.nodes[i];
         if (node.id.empty())
@@ -26,6 +27,12 @@ ValidationResult validateFlow(const FlowSpec& spec, const AgentRegistry& registr
             return {false, "node '" + node.id + "' has no agent id"};
         if (node.maxAttempts < 0)
             return {false, "node '" + node.id + "' has a negative maxAttempts"};
+        for (const std::string& output : node.outputs) {
+            if (output.empty())
+                return {false, "node '" + node.id + "' has an empty output name"};
+            if (!outputsById[node.id].insert(output).second)
+                return {false, "node '" + node.id + "' declares duplicate output '" + output + "'"};
+        }
         if (!registry.get(node.agentId))
             return {false, "node '" + node.id + "' references unknown agent '" + node.agentId + "'"};
         indexById[node.id] = i;
@@ -36,7 +43,33 @@ ValidationResult validateFlow(const FlowSpec& spec, const AgentRegistry& registr
 
     for (std::size_t i = 0; i < spec.nodes.size(); ++i) {
         const FlowNode& node = spec.nodes[i];
+        if (!node.inputUri.empty() && node.inputs.count("input"))
+            return {false, "node '" + node.id
+                + "' sets both input_uri and inputs.input"};
         std::set<std::string> seen;
+        for (const auto& input : node.inputs) {
+            if (input.first.empty())
+                return {false, "node '" + node.id + "' has an empty input name"};
+            const bool hasUri = !input.second.uri.empty();
+            const bool hasRef = !input.second.fromNode.empty()
+                || !input.second.output.empty();
+            if (hasUri == hasRef)
+                return {false, "node '" + node.id + "' input '" + input.first
+                    + "' must set exactly one of uri or from_node/output"};
+            if (!hasRef)
+                continue;
+            if (input.second.fromNode.empty() || input.second.output.empty())
+                return {false, "node '" + node.id + "' input '" + input.first
+                    + "' needs both from_node and output"};
+            if (std::find(node.dependsOn.begin(), node.dependsOn.end(),
+                          input.second.fromNode) == node.dependsOn.end())
+                return {false, "node '" + node.id + "' input '" + input.first
+                    + "' references a non-dependency '" + input.second.fromNode + "'"};
+            if (!outputsById[input.second.fromNode].count(input.second.output))
+                return {false, "node '" + node.id + "' input '" + input.first
+                    + "' references unknown output '" + input.second.fromNode
+                    + "." + input.second.output + "'"};
+        }
         for (const std::string& dependency : node.dependsOn) {
             if (!seen.insert(dependency).second)
                 return {false, "node '" + node.id + "' lists dependency '" + dependency + "' twice"};
@@ -70,6 +103,21 @@ ValidationResult validateFlow(const FlowSpec& spec, const AgentRegistry& registr
 
     if (visited != spec.nodes.size())
         return {false, "flow contains a dependency cycle"};
+
+    for (const auto& output : spec.outputs) {
+        if (output.first.empty())
+            return {false, "flow has an empty output name"};
+        if (output.second.fromNode.empty() || output.second.output.empty())
+            return {false, "flow output '" + output.first
+                + "' needs from_node and output"};
+        if (!ids.count(output.second.fromNode))
+            return {false, "flow output '" + output.first
+                + "' references unknown node '" + output.second.fromNode + "'"};
+        if (!outputsById[output.second.fromNode].count(output.second.output))
+            return {false, "flow output '" + output.first
+                + "' references unknown node output '" + output.second.fromNode
+                + "." + output.second.output + "'"};
+    }
 
     return {};
 }

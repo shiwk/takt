@@ -1,5 +1,6 @@
 #pragma once
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -9,12 +10,29 @@
 
 namespace takt::agent {
 
+// A named input is either a static URI or a reference to a direct
+// predecessor's declared output.
+struct FlowInputRef {
+    std::string uri;
+    std::string fromNode;
+    std::string output;
+};
+
+struct FlowOutputRef {
+    std::string fromNode;
+    std::string output;
+};
+
 // One node in a flow DAG. dependsOn is empty for a root node.
 struct FlowNode {
     std::string id;
     std::string agentId;
     std::vector<std::string> dependsOn;
     std::string inputUri;
+    std::map<std::string, FlowInputRef> inputs;
+    std::vector<std::string> outputs;
+    // Runner capabilities this node needs, e.g. "task-envelope.v1".
+    std::vector<std::string> requiredCapabilities;
     int priority = 0;
     // Zero means "use the scheduler default".
     int maxAttempts = 0;
@@ -23,6 +41,8 @@ struct FlowNode {
 struct FlowSpec {
     std::string name;
     std::vector<FlowNode> nodes;
+    // Named final outputs exposed by the flow.
+    std::map<std::string, FlowOutputRef> outputs;
     // Zero means no per-flow cap.
     int maxConcurrency = 0;
 };

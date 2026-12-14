@@ -30,7 +30,8 @@ public:
     PromptRuntime(std::string hostDir = "", std::string containerDir = "")
         : hostDir_(std::move(hostDir)), containerDir_(std::move(containerDir)) {}
 
-    runner::RuntimeResult run(const agent::Job& job, const AbortFn&) override
+    runner::RuntimeResult run(const agent::TaskEnvelope& job,
+                             const AbortFn&) override
     {
         if (job.promptRef.rfind("file://", 0) != 0)
             return {false, {}, "prompt was not materialized"};

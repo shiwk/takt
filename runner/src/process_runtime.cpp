@@ -134,7 +134,7 @@ ProcessRuntime::ProcessRuntime(ProcessRuntimeConfig config)
         config_.terminateGraceMs = 0;
 }
 
-RuntimeResult ProcessRuntime::run(const agent::Job& job, const AbortFn& aborted)
+RuntimeResult ProcessRuntime::run(const agent::TaskEnvelope& task, const AbortFn& aborted)
 {
     RuntimeResult failure;
     if (config_.executable.empty()) {
@@ -148,11 +148,11 @@ RuntimeResult ProcessRuntime::run(const agent::Job& job, const AbortFn& aborted)
         return failure;
     }
 
-    const std::string jobFile = directory.file("job.json");
+    const std::string jobFile = directory.file("task.json");
     const std::string resultFile = directory.file("result.json");
     const std::string logFile = directory.file("worker.log");
 
-    if (!writeAll(jobFile, agent::toJson(job))) {
+    if (!writeAll(jobFile, agent::toJson(task))) {
         failure.error = "cannot write job file";
         return failure;
     }
@@ -203,7 +203,7 @@ RuntimeResult ProcessRuntime::run(const agent::Job& job, const AbortFn& aborted)
     bool reaped = false;
     bool abortedFlag = false;
     bool timedOut = false;
-    const int wallSeconds = job.policy.wallSeconds;
+    const int wallSeconds = task.policy.wallSeconds;
     const auto wallDeadline = std::chrono::steady_clock::now()
         + std::chrono::seconds(wallSeconds > 0 ? wallSeconds : 0);
     for (;;) {

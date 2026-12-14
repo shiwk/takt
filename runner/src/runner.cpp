@@ -183,7 +183,7 @@ public:
             } else {
                 try {
                     result = self->runtime_->run(
-                        resolved, [self]() {
+                        agent::taskEnvelopeFromJob(resolved), [self]() {
                             return self->stopping_.load()
                                 || self->leaseLost_.load()
                                 || !self->runnerRunning_.load();
@@ -285,6 +285,8 @@ private:
             + ",\"lease_id\":" + quote(job_.leaseId)
             + ",\"success\":" + (result.success ? "true" : "false")
             + ",\"result_uri\":" + quote(result.resultUri)
+            + ",\"result_sha256\":" + quote(result.sha256)
+            + ",\"result_size\":" + std::to_string(result.size)
             + ",\"error\":" + quote(result.error) + "}";
         sendComplete(body, 0);
     }
@@ -455,9 +457,18 @@ private:
     {
         if (!running_.load())
             return;
+        std::string capabilities = "[";
+        for (std::size_t i = 0; i < config_.capabilities.size(); ++i) {
+            if (i > 0)
+                capabilities += ",";
+            capabilities += quote(config_.capabilities[i]);
+        }
+        capabilities += "]";
         const std::string body = "{\"id\":" + quote(config_.id)
             + ",\"slots\":" + std::to_string(config_.slots)
-            + ",\"runtime\":" + quote(config_.runtime) + "}";
+            + ",\"runtime\":" + quote(config_.runtime)
+            + ",\"protocol_version\":" + std::to_string(config_.protocolVersion)
+            + ",\"capabilities\":" + capabilities + "}";
         auto self = shared_from_this();
         control_->post("/v1/runners/register", body,
                        [self](http::AsyncHttpClient::Result result) {
@@ -525,8 +536,17 @@ private:
             return;
         }
 
+        std::string capabilities = "[";
+        for (std::size_t i = 0; i < config_.capabilities.size(); ++i) {
+            if (i > 0)
+                capabilities += ",";
+            capabilities += quote(config_.capabilities[i]);
+        }
+        capabilities += "]";
         const std::string body =
-            "{\"slots\":" + std::to_string(freeSlots) + "}";
+            "{\"slots\":" + std::to_string(freeSlots)
+            + ",\"protocol_version\":" + std::to_string(config_.protocolVersion)
+            + ",\"capabilities\":" + capabilities + "}";
         auto self = shared_from_this();
         control_->post("/v1/runners/" + config_.id + "/lease", body,
                        [self](http::AsyncHttpClient::Result result) {

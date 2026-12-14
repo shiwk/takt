@@ -84,11 +84,19 @@ FakeRuntime::FakeRuntime(std::shared_ptr<ConcurrencyProbe> probe)
 {
 }
 
-RuntimeResult FakeRuntime::run(const agent::Job& job, const AbortFn& aborted)
+RuntimeResult FakeRuntime::run(const agent::TaskEnvelope& task,
+                               const AbortFn& aborted)
 {
     ProbeGuard guard(probe_.get());
 
-    const std::string uri = job.inputUri.empty() ? "fake://ok" : job.inputUri;
+    std::string uri;
+    const auto input = task.inputs.find("input");
+    if (input != task.inputs.end())
+        uri = input->second;
+    else if (!task.inputs.empty())
+        uri = task.inputs.begin()->second;
+    if (uri.empty())
+        uri = "fake://ok";
     if (uri.rfind("fake://", 0) != 0)
         return {false, {}, "unsupported fake input uri"};
 
@@ -120,7 +128,7 @@ RuntimeResult FakeRuntime::run(const agent::Job& job, const AbortFn& aborted)
     if (shouldFail)
         return {false, {}, "fake failure"};
 
-    return {true, "artifact://" + job.flowId + "/" + job.id + "/result", {}};
+    return {true, "artifact://" + task.flowId + "/" + task.jobId + "/result", {}};
 }
 
 } // namespace takt::runner

@@ -5,6 +5,7 @@
 #include <rapidjson/writer.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -13,10 +14,12 @@
 #include <stdexcept>
 #include <system_error>
 #include <thread>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
 #include "takt/agent/json.hpp"
+#include "takt/http/sha256.hpp"
 
 namespace takt::controller {
 namespace {
@@ -134,6 +137,37 @@ std::string artifactPath(const std::string& root, const std::string& key)
     if (root.back() == '/')
         return root + key;
     return root + "/" + key;
+}
+
+// Returns an empty string when the stored bytes match the report, or a
+// human-readable reason otherwise. Non-artifact URIs have no stored bytes to
+// verify and are accepted.
+std::string verifyArtifact(const std::string& root,
+                           const std::string& uri,
+                           const std::string& expectedSha,
+                           std::int64_t expectedSize)
+{
+    static const std::string prefix = "artifact://";
+    if (uri.rfind(prefix, 0) != 0)
+        return {};
+    const std::string key = uri.substr(prefix.size());
+    if (key.empty() || key.front() == '/' || key.find("..") != std::string::npos
+        || key.find('\\') != std::string::npos)
+        return "invalid artifact uri";
+    if (root.empty())
+        return "artifact storage is disabled";
+
+    std::ifstream input(artifactPath(root, key), std::ios::binary);
+    if (!input)
+        return "artifact is not stored";
+    const std::string body((std::istreambuf_iterator<char>(input)),
+                           std::istreambuf_iterator<char>());
+    if (expectedSize >= 0
+        && static_cast<std::int64_t>(body.size()) != expectedSize)
+        return "artifact size does not match the report";
+    if (!expectedSha.empty() && http::sha256Hex(body) != expectedSha)
+        return "artifact hash does not match the report";
+    return {};
 }
 
 const RunnerInfo* findRunner(const std::vector<RunnerInfo>& runners, const std::string& id)
@@ -271,13 +305,34 @@ http::Response Controller::handle(const http::Request& request)
                         return errorResponse(500, "cannot write artifact");
                     }
                 }
-                std::filesystem::rename(temporary, path, error);
-                if (error) {
+                if (::link(temporary.c_str(), path.c_str()) == 0) {
                     std::filesystem::remove(temporary, error);
-                    return errorResponse(500, "cannot commit artifact");
+                    return jsonResponse(
+                        200,
+                        "{\"uri\":" + quote("artifact://" + key)
+                            + ",\"sha256\":" + quote(http::sha256Hex(request.body))
+                            + ",\"size\":" + std::to_string(request.body.size()) + "}");
                 }
-                return jsonResponse(
-                    200, "{\"uri\":" + quote("artifact://" + key) + "}");
+                const int linkError = errno;
+                std::filesystem::remove(temporary, error);
+                if (linkError != EEXIST)
+                    return errorResponse(500, "cannot commit artifact");
+
+                std::ifstream existing(path, std::ios::binary);
+                if (!existing)
+                    return errorResponse(500, "cannot read existing artifact");
+                const std::string existingBody(
+                    (std::istreambuf_iterator<char>(existing)),
+                    std::istreambuf_iterator<char>());
+                if (existingBody == request.body)
+                    return jsonResponse(
+                        200,
+                        "{\"uri\":" + quote("artifact://" + key)
+                            + ",\"sha256\":"
+                            + quote(http::sha256Hex(request.body))
+                            + ",\"size\":" + std::to_string(request.body.size())
+                            + "}");
+                return errorResponse(409, "artifact already exists with different content");
             }
 
             if (request.method == "GET") {
@@ -384,6 +439,8 @@ http::Response Controller::handle(const http::Request& request)
             runner.id = id;
             runner.slots = std::max(1, agent::jsonInt(document, "slots", 1));
             runner.runtime = agent::jsonString(document, "runtime");
+            runner.protocolVersion = agent::jsonInt(document, "protocol_version", 0);
+            runner.capabilities = agent::jsonStringArray(document, "capabilities");
             runner.lastHeartbeatMs = clock_->nowMs();
             store_->upsertRunner(runner);
             return jsonResponse(200, agent::toJson(runner));
@@ -417,6 +474,11 @@ http::Response Controller::handle(const http::Request& request)
                 const std::string runtime = agent::jsonString(document, "runtime");
                 if (!runtime.empty())
                     runner.runtime = runtime;
+                runner.protocolVersion =
+                    agent::jsonInt(document, "protocol_version", runner.protocolVersion);
+                if (document.HasMember("capabilities"))
+                    runner.capabilities =
+                        agent::jsonStringArray(document, "capabilities");
             }
             runner.lastHeartbeatMs = clock_->nowMs();
             store_->upsertRunner(runner);
@@ -465,12 +527,25 @@ http::Response Controller::handle(const http::Request& request)
             if (leaseId.empty())
                 return errorResponse(400, "lease_id is required");
 
+            const std::string resultUri =
+                agent::jsonString(document, "result_uri");
+            const std::string expectedSha =
+                agent::jsonString(document, "result_sha256");
+            const std::int64_t expectedSize =
+                agent::jsonInt64(document, "result_size", -1);
+            if (!expectedSha.empty() || expectedSize >= 0) {
+                const std::string mismatch = verifyArtifact(
+                    config_.artifactDir, resultUri, expectedSha, expectedSize);
+                if (!mismatch.empty())
+                    return errorResponse(409, mismatch);
+            }
+
             const agent::CompleteResult result = scheduler_->complete(
                 segments[2],
                 runnerId,
                 leaseId,
                 agent::jsonBool(document, "success", false),
-                agent::jsonString(document, "result_uri"),
+                resultUri,
                 agent::jsonString(document, "error"));
 
             if (!result.accepted) {

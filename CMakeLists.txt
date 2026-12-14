@@ -29,7 +29,8 @@ add_library(takt_agent
     agent/src/flow.cpp
     agent/src/store.cpp
     agent/src/json.cpp
-    agent/src/scheduler.cpp)
+    agent/src/scheduler.cpp
+    agent/src/task_envelope.cpp)
 target_include_directories(takt_agent PUBLIC agent/include)
 target_link_libraries(takt_agent PUBLIC takt_rapidjson Threads::Threads)
 target_compile_options(takt_agent PRIVATE -Wall -Wextra -Wpedantic)
@@ -58,7 +59,8 @@ add_library(takt_http
     api/src/http_client.cpp
     api/src/http_identity.cpp
     api/src/async_http_client.cpp
-    api/src/http_server.cpp)
+    api/src/http_server.cpp
+    api/src/sha256.cpp)
 target_include_directories(takt_http PUBLIC api/include)
 target_link_libraries(takt_http PUBLIC Boost::headers Threads::Threads)
 target_compile_definitions(takt_http PRIVATE TAKT_VERSION="${PROJECT_VERSION}")
@@ -119,7 +121,8 @@ if(TAKT_BUILD_TESTS)
         test/integration/test_async_http.cpp
         test/integration/test_two_runners.cpp
         test/integration/test_runner_slots.cpp
-        test/integration/test_runner_resilience.cpp)
+        test/integration/test_runner_resilience.cpp
+        test/integration/test_sdk_dag.cpp)
     if(TAKT_WITH_CAPSULE)
         list(APPEND TAKT_TEST_SOURCES test/integration/test_artifacts.cpp)
     endif()

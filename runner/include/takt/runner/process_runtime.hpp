@@ -25,7 +25,7 @@ class ProcessRuntime final : public Runtime {
 public:
     explicit ProcessRuntime(ProcessRuntimeConfig config);
 
-    RuntimeResult run(const agent::Job& job, const AbortFn& aborted) override;
+    RuntimeResult run(const agent::TaskEnvelope& task, const AbortFn& aborted) override;
 
 private:
     ProcessRuntimeConfig config_;

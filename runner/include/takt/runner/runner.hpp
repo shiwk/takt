@@ -4,15 +4,40 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "takt/agent/job.hpp"
+#include "takt/agent/task_envelope.hpp"
 #include "takt/http/http.hpp"
 
 namespace takt::runner {
 
 struct RuntimeResult {
+    RuntimeResult() = default;
+    RuntimeResult(bool ok, std::string uri, std::string message)
+        : success(ok), resultUri(std::move(uri)), error(std::move(message))
+    {
+    }
+    // Adapters that uploaded the result bytes also report their SHA-256 and
+    // size; the controller verifies them before accepting completion.
+    RuntimeResult(bool ok,
+                  std::string uri,
+                  std::string digest,
+                  std::int64_t bytes,
+                  std::string message)
+        : success(ok)
+        , resultUri(std::move(uri))
+        , sha256(std::move(digest))
+        , size(bytes)
+        , error(std::move(message))
+    {
+    }
+
     bool success = false;
     std::string resultUri;
+    std::string sha256;
+    std::int64_t size = -1;
     std::string error;
 };
 
@@ -24,7 +49,10 @@ public:
     using AbortFn = std::function<bool()>;
 
     virtual ~Runtime() = default;
-    virtual RuntimeResult run(const agent::Job& job, const AbortFn& aborted) = 0;
+    // The runtime receives the versioned execution envelope, not the
+    // controller's scheduling record.
+    virtual RuntimeResult run(const agent::TaskEnvelope& task,
+                              const AbortFn& aborted) = 0;
 };
 
 // Shared in-process counter used by tests to assert that the controller's
@@ -50,7 +78,7 @@ class FakeRuntime final : public Runtime {
 public:
     explicit FakeRuntime(std::shared_ptr<ConcurrencyProbe> probe = nullptr);
 
-    RuntimeResult run(const agent::Job& job, const AbortFn& aborted) override;
+    RuntimeResult run(const agent::TaskEnvelope& task, const AbortFn& aborted) override;
 
 private:
     std::shared_ptr<ConcurrencyProbe> probe_;
@@ -72,6 +100,11 @@ public:
         // Advertised to the controller; the scheduler only claims jobs with
         // the same runtime. Empty accepts any runtime.
         std::string runtime = "process";
+        // Execution contract version and capabilities implemented by this
+        // runner. A job declaring "requires" is only leased to a runner that
+        // advertises every listed capability.
+        int protocolVersion = agent::kTaskProtocolVersion;
+        std::vector<std::string> capabilities = {"task-envelope.v1"};
         // Artifact prompt materialization. When promptContainerDir is set,
         // promptHostDir is mounted there read-only and workers receive the
         // container path.

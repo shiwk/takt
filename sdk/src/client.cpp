@@ -50,6 +50,53 @@ namespace
         object.AddMember(name, value, allocator);
     }
 
+    void addPolicy(rapidjson::Value &object,
+                   const takt::sdk::ClientConfig &config,
+                   rapidjson::Document::AllocatorType &allocator)
+    {
+        rapidjson::Value policy(rapidjson::kObjectType);
+        addString(policy, "sandbox", config.sandbox, allocator);
+        addString(policy, "network", config.network, allocator);
+        addInt(policy, "max_turns", config.maxTurns, allocator);
+        addInt(policy, "wall_seconds", config.wallSeconds, allocator);
+        addInt(policy, "max_children", 0, allocator);
+        addInt(policy, "max_depth", 0, allocator);
+
+        rapidjson::Value tools(rapidjson::kArrayType);
+        std::size_t start = 0;
+        while (start <= config.tools.size() && !config.tools.empty())
+        {
+            const std::size_t comma = config.tools.find(',', start);
+            const std::string tool = config.tools.substr(
+                start, comma == std::string::npos
+                           ? std::string::npos
+                           : comma - start);
+            if (!tool.empty())
+                tools.PushBack(stringValue(tool, allocator), allocator);
+            if (comma == std::string::npos)
+                break;
+            start = comma + 1;
+        }
+        policy.AddMember("tools", tools, allocator);
+        rapidjson::Value policyName("policy", allocator);
+        object.AddMember(policyName, policy, allocator);
+    }
+
+    void addAgent(rapidjson::Value &agents,
+                  const takt::sdk::ClientConfig &config,
+                  const std::string &agentId,
+                  const std::string &promptRef,
+                  rapidjson::Document::AllocatorType &allocator)
+    {
+        rapidjson::Value agent(rapidjson::kObjectType);
+        addString(agent, "id", agentId, allocator);
+        addString(agent, "runtime", config.runtime, allocator);
+        addString(agent, "model", config.model, allocator);
+        addString(agent, "prompt_ref", promptRef, allocator);
+        addPolicy(agent, config, allocator);
+        agents.PushBack(agent, allocator);
+    }
+
     std::string stringMember(const rapidjson::Value &object, const char *key)
     {
         if (!object.IsObject())
@@ -60,12 +107,61 @@ namespace
         return std::string(it->value.GetString(), it->value.GetStringLength());
     }
 
+    std::map<std::string, std::string> stringMapMember(
+        const rapidjson::Value &object, const char *key)
+    {
+        std::map<std::string, std::string> result;
+        if (!object.IsObject())
+            return result;
+        const auto it = object.FindMember(key);
+        if (it == object.MemberEnd() || !it->value.IsObject())
+            return result;
+        for (auto entry = it->value.MemberBegin(); entry != it->value.MemberEnd();
+             ++entry)
+        {
+            if (entry->value.IsString())
+                result.emplace(
+                    std::string(entry->name.GetString(), entry->name.GetStringLength()),
+                    std::string(entry->value.GetString(),
+                                entry->value.GetStringLength()));
+        }
+        return result;
+    }
+
     bool parseJson(const std::string &text, rapidjson::Document &document)
     {
         document.Parse(text.c_str(), text.size());
         return !document.HasParseError() && document.IsObject();
     }
-}
+
+    takt::sdk::FlowResult parseSubmitResponse(const takt::sdk::HttpResult &response)
+    {
+        takt::sdk::FlowResult result;
+        if (!response.ok)
+        {
+            result.error = response.error.empty()
+                               ? "submit failed: HTTP " + std::to_string(response.status)
+                               : response.error;
+            return result;
+        }
+        rapidjson::Document document;
+        if (!parseJson(response.body, document))
+        {
+            result.error = "invalid submit response";
+            return result;
+        }
+        result.flowId = stringMember(document, "id");
+        if (result.flowId.empty())
+        {
+            result.error = "submit response has no flow id";
+            return result;
+        }
+        result.ok = true;
+        result.status = "queued";
+        return result;
+    }
+} // namespace
+
 
 namespace takt
 {
@@ -146,7 +242,7 @@ namespace takt
 
     std::string Client::buildFlow(const std::string &flowName,
                                   const std::string &promptRef,
-                                  const ClientConfig &config,
+                                  const takt::sdk::ClientConfig &config,
                                   const std::string &idempotencyKey)
     {
         rapidjson::Document document;
@@ -168,40 +264,8 @@ namespace takt
         flow.AddMember("nodes", nodes, allocator);
         document.AddMember("flow", flow, allocator);
 
-        rapidjson::Value policy(rapidjson::kObjectType);
-        addString(policy, "sandbox", config.sandbox, allocator);
-        addString(policy, "network", config.network, allocator);
-        addInt(policy, "max_turns", config.maxTurns, allocator);
-        addInt(policy, "wall_seconds", config.wallSeconds, allocator);
-        addInt(policy, "max_children", 0, allocator);
-        addInt(policy, "max_depth", 0, allocator);
-
-        rapidjson::Value tools(rapidjson::kArrayType);
-        std::size_t start = 0;
-        while (start <= config.tools.size() && !config.tools.empty())
-        {
-            const std::size_t comma = config.tools.find(',', start);
-            const std::string tool = config.tools.substr(
-                start, comma == std::string::npos
-                           ? std::string::npos
-                           : comma - start);
-            if (!tool.empty())
-                tools.PushBack(stringValue(tool, allocator), allocator);
-            if (comma == std::string::npos)
-                break;
-            start = comma + 1;
-        }
-        policy.AddMember("tools", tools, allocator);
-
-        rapidjson::Value agent(rapidjson::kObjectType);
-        addString(agent, "id", config.agentId, allocator);
-        addString(agent, "runtime", config.runtime, allocator);
-        addString(agent, "model", config.model, allocator);
-        addString(agent, "prompt_ref", promptRef, allocator);
-        agent.AddMember("policy", policy, allocator);
-
         rapidjson::Value agents(rapidjson::kArrayType);
-        agents.PushBack(agent, allocator);
+        addAgent(agents, config, config.agentId, promptRef, allocator);
         document.AddMember("agents", agents, allocator);
 
         rapidjson::StringBuffer buffer;
@@ -214,32 +278,112 @@ namespace takt
                               const std::string &promptRef,
                               const std::string &idempotencyKey)
     {
-        FlowResult result;
         const std::string body =
             buildFlow(flowName, promptRef, config_, idempotencyKey);
-        const HttpResult response = post("/v1/flows", body);
-        if (!response.ok)
-        {
-            result.error = response.error.empty()
-                               ? "submit failed: HTTP " + std::to_string(response.status)
-                               : response.error;
-            return result;
-        }
+        return parseSubmitResponse(post("/v1/flows", body));
+    }
+
+    std::string Client::buildFlow(const FlowSpec &spec,
+                                  const takt::sdk::ClientConfig &config,
+                                  const std::string &idempotencyKey)
+    {
         rapidjson::Document document;
-        if (!parseJson(response.body, document))
+        document.SetObject();
+        auto &allocator = document.GetAllocator();
+
+        if (!idempotencyKey.empty())
+            addString(document, "idempotency_key", idempotencyKey, allocator);
+
+        rapidjson::Value flow(rapidjson::kObjectType);
+        addString(flow, "name", spec.name, allocator);
+        if (spec.maxConcurrency > 0)
+            addInt(flow, "max_concurrency", spec.maxConcurrency, allocator);
+
+        rapidjson::Value outputs(rapidjson::kObjectType);
+        for (const auto &output : spec.outputs)
         {
-            result.error = "invalid submit response";
-            return result;
+            rapidjson::Value ref(rapidjson::kObjectType);
+            addString(ref, "from_node", output.second.fromNode, allocator);
+            addString(ref, "output", output.second.output, allocator);
+            rapidjson::Value name(output.first.c_str(), allocator);
+            outputs.AddMember(name, ref, allocator);
         }
-        result.flowId = stringMember(document, "id");
-        if (result.flowId.empty())
+        rapidjson::Value outputsName("outputs", allocator);
+        flow.AddMember(outputsName, outputs, allocator);
+
+        rapidjson::Value nodes(rapidjson::kArrayType);
+        for (const auto &nodeSpec : spec.nodes)
         {
-            result.error = "submit response has no flow id";
-            return result;
+            rapidjson::Value node(rapidjson::kObjectType);
+            addString(node, "id", nodeSpec.id, allocator);
+            addString(node, "agent_id", nodeSpec.agentId, allocator);
+
+            rapidjson::Value dependsOn(rapidjson::kArrayType);
+            for (const auto &dependency : nodeSpec.dependsOn)
+                dependsOn.PushBack(stringValue(dependency, allocator), allocator);
+            rapidjson::Value dependsName("depends_on", allocator);
+            node.AddMember(dependsName, dependsOn, allocator);
+
+            if (!nodeSpec.inputUri.empty())
+                addString(node, "input_uri", nodeSpec.inputUri, allocator);
+
+            rapidjson::Value inputs(rapidjson::kObjectType);
+            for (const auto &input : nodeSpec.inputs)
+            {
+                rapidjson::Value ref(rapidjson::kObjectType);
+                if (!input.second.uri.empty())
+                    addString(ref, "uri", input.second.uri, allocator);
+                if (!input.second.fromNode.empty())
+                    addString(ref, "from_node", input.second.fromNode, allocator);
+                if (!input.second.output.empty())
+                    addString(ref, "output", input.second.output, allocator);
+                rapidjson::Value name(input.first.c_str(), allocator);
+                inputs.AddMember(name, ref, allocator);
+            }
+            rapidjson::Value inputsName("inputs", allocator);
+            node.AddMember(inputsName, inputs, allocator);
+
+            rapidjson::Value nodeOutputs(rapidjson::kArrayType);
+            for (const auto &output : nodeSpec.outputs)
+                nodeOutputs.PushBack(stringValue(output, allocator), allocator);
+            rapidjson::Value nodeOutputsName("outputs", allocator);
+            node.AddMember(nodeOutputsName, nodeOutputs, allocator);
+
+            rapidjson::Value requires(rapidjson::kArrayType);
+            for (const auto &capability : nodeSpec.requires)
+                requires.PushBack(stringValue(capability, allocator), allocator);
+            rapidjson::Value requiresName("requires", allocator);
+            node.AddMember(requiresName, requires, allocator);
+
+            nodes.PushBack(node, allocator);
         }
-        result.ok = true;
-        result.status = "queued";
-        return result;
+        rapidjson::Value nodesName("nodes", allocator);
+        flow.AddMember(nodesName, nodes, allocator);
+        document.AddMember("flow", flow, allocator);
+
+        rapidjson::Value agents(rapidjson::kArrayType);
+        std::vector<std::string> seenAgents;
+        for (const auto &nodeSpec : spec.nodes)
+        {
+            if (std::find(seenAgents.begin(), seenAgents.end(), nodeSpec.agentId)
+                != seenAgents.end())
+                continue;
+            seenAgents.push_back(nodeSpec.agentId);
+            addAgent(agents, config, nodeSpec.agentId, nodeSpec.inputUri, allocator);
+        }
+        document.AddMember("agents", agents, allocator);
+
+        rapidjson::StringBuffer buffer;
+        rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+        document.Accept(writer);
+        return std::string(buffer.GetString(), buffer.GetSize());
+    }
+
+    FlowResult Client::submitFlow(const FlowSpec &spec,
+                                  const std::string &idempotencyKey)
+    {
+        return parseSubmitResponse(
+            post("/v1/flows", buildFlow(spec, config_, idempotencyKey)));
     }
 
     FlowResult Client::wait(const std::string &flowId)
@@ -293,13 +437,54 @@ namespace takt
                     if (result.status == "succeeded")
                     {
                         const auto jobs = document.FindMember("jobs");
+                        std::map<std::string, std::map<std::string, std::string>>
+                            outputsByNode;
                         if (jobs != document.MemberEnd() && jobs->value.IsArray())
                         {
                             for (const auto &job : jobs->value.GetArray())
                             {
-                                result.resultUri = stringMember(job, "result_uri");
-                                if (!result.resultUri.empty())
-                                    break;
+                                outputsByNode[stringMember(job, "node_id")] =
+                                    stringMapMember(job, "outputs");
+                                if (result.resultUri.empty())
+                                    result.resultUri =
+                                        stringMember(job, "result_uri");
+                            }
+                        }
+
+                        // Resolve the flow's declared outputs by node and
+                        // output name so job ordering cannot affect the result.
+                        const auto flowIt = document.FindMember("flow");
+                        if (flowIt != document.MemberEnd())
+                        {
+                            const auto spec = flowIt->value.FindMember("spec");
+                            if (spec != flowIt->value.MemberEnd())
+                            {
+                                const auto declared =
+                                    spec->value.FindMember("outputs");
+                                if (declared != spec->value.MemberEnd()
+                                    && declared->value.IsObject())
+                                {
+                                    for (auto it = declared->value.MemberBegin();
+                                         it != declared->value.MemberEnd(); ++it)
+                                    {
+                                        const std::string fromNode =
+                                            stringMember(it->value, "from_node");
+                                        const std::string output =
+                                            stringMember(it->value, "output");
+                                        const auto node =
+                                            outputsByNode.find(fromNode);
+                                        if (node == outputsByNode.end())
+                                            continue;
+                                        const auto uri =
+                                            node->second.find(output);
+                                        if (uri == node->second.end())
+                                            continue;
+                                        result.outputs.emplace(
+                                            std::string(it->name.GetString(),
+                                                        it->name.GetStringLength()),
+                                            uri->second);
+                                    }
+                                }
                             }
                         }
                         result.ok = true;

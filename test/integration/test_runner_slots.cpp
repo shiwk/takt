@@ -245,7 +245,8 @@ TEST(ProcessRuntimeTest, EnforcesPolicyWallSeconds)
     job.policy.wallSeconds = 1;
 
     const auto started = std::chrono::steady_clock::now();
-    const runner::RuntimeResult result = runtime.run(job, [] { return false; });
+    const runner::RuntimeResult result = runtime.run(
+        agent::taskEnvelopeFromJob(job), [] { return false; });
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - started);
 

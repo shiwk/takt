@@ -49,6 +49,7 @@ public:
                         const std::string& leaseId,
                         bool success,
                         const std::string& resultUri,
+                        const std::map<std::string, std::string>& outputs,
                         const std::string& error,
                         Timestamp nowMs) override;
     bool tryHeartbeatJob(const std::string& jobId,

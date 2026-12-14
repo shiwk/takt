@@ -16,6 +16,7 @@
 #include "takt/agent/json.hpp"
 #include "takt/controller/controller.hpp"
 #include "takt/http/http.hpp"
+#include "takt/http/sha256.hpp"
 
 namespace {
 
@@ -147,6 +148,15 @@ TEST_F(HttpTest, ArtifactUploadAndDownload)
     ASSERT_TRUE(upload.ok) << upload.error;
     EXPECT_EQ(200, upload.status);
     EXPECT_NE(std::string::npos, upload.body.find("artifact://inputs/energy.md"));
+    EXPECT_NE(std::string::npos, upload.body.find("\"size\":11"));
+
+    const auto same = client_->request(
+        "PUT", "/v1/artifacts/inputs/energy.md", "prompt-body");
+    EXPECT_EQ(200, same.status);
+
+    const auto conflict = client_->request(
+        "PUT", "/v1/artifacts/inputs/energy.md", "different-body");
+    EXPECT_EQ(409, conflict.status);
 
     const auto download = client_->get("/v1/artifacts/inputs/energy.md");
     ASSERT_TRUE(download.ok) << download.error;
@@ -158,6 +168,49 @@ TEST_F(HttpTest, ArtifactUploadAndDownload)
 
     const auto escape = client_->get("/v1/artifacts/../secret");
     EXPECT_EQ(400, escape.status);
+}
+
+TEST(Sha256Test, MatchesKnownVectors)
+{
+    EXPECT_EQ("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              http::sha256Hex(""));
+    EXPECT_EQ("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+              http::sha256Hex("abc"));
+    EXPECT_EQ("248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+              http::sha256Hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"));
+}
+
+TEST_F(HttpTest, CompletionVerifiesReportedArtifactIntegrity)
+{
+    const std::string flowId = submitFlow();
+    ASSERT_FALSE(flowId.empty());
+
+    const auto upload = client_->request(
+        "PUT", "/v1/artifacts/jobs/result-a", "abc");
+    ASSERT_TRUE(upload.ok) << upload.error;
+
+    registerRunner("r1");
+    const auto job = leaseJob("r1");
+    ASSERT_TRUE(job.has_value());
+
+    const auto mismatched = client_->post(
+        "/v1/jobs/" + job->id + "/complete",
+        "{\"runner_id\":\"r1\",\"lease_id\":\"" + job->leaseId
+            + "\",\"success\":true,"
+              "\"result_uri\":\"artifact://jobs/result-a\","
+              "\"result_sha256\":\"00\",\"result_size\":3}");
+    EXPECT_EQ(409, mismatched.status) << mismatched.body;
+
+    const auto accepted = client_->post(
+        "/v1/jobs/" + job->id + "/complete",
+        "{\"runner_id\":\"r1\",\"lease_id\":\"" + job->leaseId
+            + "\",\"success\":true,"
+              "\"result_uri\":\"artifact://jobs/result-a\","
+              "\"result_sha256\":"
+              "\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\","
+              "\"result_size\":3}");
+    ASSERT_TRUE(accepted.ok) << accepted.error;
+    EXPECT_EQ(200, accepted.status) << accepted.body;
 }
 
 TEST_F(HttpTest, SlowPartialRequestDoesNotBlockOtherClients)

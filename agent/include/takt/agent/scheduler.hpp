@@ -95,6 +95,12 @@ private:
                      const std::string& jobId,
                      const std::string& dataJson);
 
+    // Resolves static and predecessor references into the concrete input map
+    // for one claim. Returns false while any dynamic input is unavailable.
+    bool resolveInputsLocked(const Flow& flow,
+                             const Job& job,
+                             const std::vector<Job>& jobs,
+                             std::map<std::string, std::string>& inputs) const;
     void promoteDependentsLocked(const std::string& flowId);
     void cancelDependentsLocked(const std::string& flowId);
     void updateFlowStatusLocked(const std::string& flowId);

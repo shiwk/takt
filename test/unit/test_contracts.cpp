@@ -327,3 +327,108 @@ TEST(ContractsTest, StatusNamesAreStable)
     EXPECT_TRUE(isTerminal(JobStatus::Canceled));
     EXPECT_FALSE(isTerminal(JobStatus::Running));
 }
+TEST(ContractsTest, RejectsUnknownPredecessorOutputReference)
+{
+    AgentRegistry registry;
+    registry.add(makeAgent("planner"));
+
+    FlowSpec spec;
+    spec.name = "bad-input";
+    FlowNode root = makeNode("root", "planner");
+    root.outputs = {"fields"};
+    FlowNode child = makeNode("child", "planner", {"root"});
+    child.inputs["fields"] = FlowInputRef{"", "root", "missing"};
+    spec.nodes = {root, child};
+
+    const ValidationResult result = validateFlow(spec, registry);
+    EXPECT_FALSE(result.ok);
+    EXPECT_NE(std::string::npos, result.error.find("unknown output"));
+}
+
+TEST(ContractsTest, RejectsInputFromANonDependency)
+{
+    AgentRegistry registry;
+    registry.add(makeAgent("planner"));
+
+    FlowSpec spec;
+    spec.name = "bad-dependency";
+    FlowNode root = makeNode("root", "planner");
+    root.outputs = {"fields"};
+    FlowNode other = makeNode("other", "planner");
+    other.outputs = {"fields"};
+    FlowNode child = makeNode("child", "planner");
+    child.inputs["fields"] = FlowInputRef{"", "other", "fields"};
+    spec.nodes = {root, other, child};
+
+    const ValidationResult result = validateFlow(spec, registry);
+    EXPECT_FALSE(result.ok);
+    EXPECT_NE(std::string::npos, result.error.find("non-dependency"));
+}
+
+TEST(ContractsTest, RejectsAmbiguousLegacyAndNamedInput)
+{
+    AgentRegistry registry;
+    registry.add(makeAgent("planner"));
+
+    FlowSpec spec;
+    spec.name = "ambiguous-input";
+    FlowNode node = makeNode("root", "planner");
+    node.inputs["input"] = FlowInputRef{"artifact://static", "", ""};
+    spec.nodes = {node};
+
+    const ValidationResult result = validateFlow(spec, registry);
+    EXPECT_FALSE(result.ok);
+    EXPECT_NE(std::string::npos, result.error.find("input_uri"));
+}
+
+TEST(ContractsTest, RejectsFlowOutputForAnUndeclaredNodeOutput)
+{
+    AgentRegistry registry;
+    registry.add(makeAgent("planner"));
+
+    FlowSpec spec;
+    spec.name = "bad-flow-output";
+    spec.nodes = {makeNode("root", "planner")};
+    spec.outputs["final"] = FlowOutputRef{"root", "missing"};
+
+    const ValidationResult result = validateFlow(spec, registry);
+    EXPECT_FALSE(result.ok);
+    EXPECT_NE(std::string::npos, result.error.find("unknown node output"));
+}
+
+TEST(ContractsTest, TaskEnvelopeRoundTripsExecutionFields)
+{
+    Job job;
+    job.id = "job-1";
+    job.flowId = "flow-1";
+    job.nodeId = "validate";
+    job.agentSpecId = "field-validator";
+    job.leaseId = "lease-1";
+    job.attempts = 2;
+    job.runtime = "fake";
+    job.model = "model";
+    job.promptRef = "artifact://inputs/document-a";
+    job.policy.sandbox = "read-only";
+    job.policy.wallSeconds = 30;
+    job.inputs["fields"] = "artifact://jobs/extract/result";
+    job.inputUri = "artifact://inputs/document-a";
+    job.leaseExpiresAtMs = 1700000060000LL;
+
+    const TaskEnvelope task = taskEnvelopeFromJob(job);
+    EXPECT_EQ(kTaskProtocolVersion, task.protocolVersion);
+    EXPECT_EQ("validate", task.goal);
+    EXPECT_EQ("flow-1", task.correlationId);
+    EXPECT_EQ("artifact://jobs/extract/result", task.inputs.at("fields"));
+    EXPECT_EQ("artifact://inputs/document-a", task.inputs.at("input"));
+    EXPECT_EQ(1700000060000LL, task.deadlineAtMs);
+
+    const TaskEnvelope restored =
+        taskEnvelopeFromJson(parseJsonObject(toJson(task)));
+    EXPECT_EQ(task.protocolVersion, restored.protocolVersion);
+    EXPECT_EQ(task.jobId, restored.jobId);
+    EXPECT_EQ(task.nodeId, restored.nodeId);
+    EXPECT_EQ(task.leaseId, restored.leaseId);
+    EXPECT_EQ(task.inputs, restored.inputs);
+    EXPECT_EQ(30, restored.policy.wallSeconds);
+    EXPECT_EQ(task.deadlineAtMs, restored.deadlineAtMs);
+}

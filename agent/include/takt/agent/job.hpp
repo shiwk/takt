@@ -1,6 +1,8 @@
 #pragma once
 
+#include <map>
 #include <string>
+#include <vector>
 
 #include "takt/agent/policy.hpp"
 #include "takt/agent/status.hpp"
@@ -32,8 +34,14 @@ struct Job {
     Timestamp finishedAtMs = 0;
     std::string leaseOwner;
     std::string leaseId;
+    std::string completedLeaseId;
     Timestamp leaseExpiresAtMs = 0;
     std::string inputUri;
+    // Runner capabilities required by this job.
+    std::vector<std::string> requiredCapabilities;
+    // Resolved named inputs and adopted named outputs for this attempt.
+    std::map<std::string, std::string> inputs;
+    std::map<std::string, std::string> outputs;
     std::string resultUri;
     std::string error;
     // Stable key for the future queue implementation: a duplicate enqueue of

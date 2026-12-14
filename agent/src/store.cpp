@@ -179,6 +179,7 @@ bool InMemoryStore::tryCompleteJob(const std::string& jobId,
                                    const std::string& leaseId,
                                    bool success,
                                    const std::string& resultUri,
+                                   const std::map<std::string, std::string>& outputs,
                                    const std::string& error,
                                    Timestamp nowMs)
 {
@@ -201,10 +202,12 @@ bool InMemoryStore::tryCompleteJob(const std::string& jobId,
 
     job.status = success ? JobStatus::Succeeded : JobStatus::Failed;
     job.resultUri = success ? resultUri : std::string{};
+    job.outputs = success ? outputs : std::map<std::string, std::string>{};
     job.error = success ? std::string{} : error;
     job.finishedAtMs = nowMs;
     job.updatedAtMs = nowMs;
     job.leaseOwner.clear();
+    job.completedLeaseId = leaseId;
     job.leaseId.clear();
     job.leaseExpiresAtMs = 0;
     return true;
@@ -252,6 +255,7 @@ bool InMemoryStore::tryReclaimExpired(const std::string& jobId, Timestamp nowMs)
     job.status = JobStatus::Queued;
     job.leaseOwner.clear();
     job.leaseId.clear();
+    job.completedLeaseId.clear();
     job.leaseExpiresAtMs = 0;
     job.availableAtMs = nowMs;
     job.updatedAtMs = nowMs;

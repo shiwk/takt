@@ -1,8 +1,8 @@
 // One job worker process. The runner starts one of these per executing job, so
 // a crash, hang or sandbox escape is contained to a single job.
 //
-// Protocol: read a Job JSON file, execute it with the configured runtime, then
-// atomically publish a result JSON file. The exit code reports worker health,
+// Protocol: read a versioned task envelope JSON file, execute it with the
+// configured runtime, then atomically publish a result JSON file. The exit code reports worker health,
 // not job success; a failed job is still a well-formed result.
 
 #include <rapidjson/document.h>
@@ -65,16 +65,17 @@ int main(int argc, char** argv)
     if (text.empty())
         return 3;
 
-    takt::agent::Job job;
+    takt::agent::TaskEnvelope task;
     try {
-        job = takt::agent::jobFromJson(takt::agent::parseJsonObject(text));
+        task = takt::agent::taskEnvelopeFromJson(
+            takt::agent::parseJsonObject(text));
     } catch (const std::exception&) {
         return 3;
     }
 
     takt::runner::FakeRuntime runtime;
     const takt::runner::RuntimeResult result =
-        runtime.run(job, [] { return false; });
+        runtime.run(task, [] { return false; });
 
     const std::string temporary = resultFile + ".tmp";
     {

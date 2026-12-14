@@ -150,9 +150,10 @@ Events currently emitted: `flow.submitted`, `flow.queued`, `flow.running`,
   atomic under concurrency are expressed as `tryMarkRunning`, `tryCompleteJob`,
   `tryHeartbeatJob` and `tryReclaimExpired`.
 - A job can only be completed by the runner and lease generation that currently
-  own a non-expired lease. Duplicate or stale completions return `409`. Each
-  claim receives a fresh `lease_id`; a reclaimed job cannot be completed by
-  the previous attempt even if the runner id is reused.
+  own a non-expired lease. Each claim receives a fresh `lease_id`; a reclaimed
+  job cannot be completed by the previous attempt even if the runner id is
+  reused. A repeated completion with the same lease and accepted payload
+  returns success without adding events; a conflicting payload is rejected.
 - A claim honors the global cap, per-runtime caps, per-model caps and per-flow
   caps. It only considers jobs whose runtime matches the registered runner
   runtime; an empty runner or job runtime accepts any. Candidates are ordered
@@ -166,9 +167,9 @@ Events currently emitted: `flow.submitted`, `flow.queued`, `flow.running`,
 - Cancellation is terminal. Late completions for canceled or reclaimed jobs
   are rejected.
 - Flow creation writes the flow, idempotency key, initial jobs and events in one
-  store transaction. Completion promotion is idempotent and replayed by the
-  ticker, so a crash between a terminal job write and dependent promotion
-  self-heals on restart.
+  store transaction. Completion promotion, retry-budget scheduling and
+  incomplete-flow termination are idempotent and replayed by the ticker, so a
+  crash between writes self-heals on restart.
 - The flow status is derived from its jobs. A flow is `Running` while any job
   runs, `Queued` while it has only pending work, `Failed` if a job failed,
   `Canceled` if it was canceled, and `Succeeded` when every job succeeded.
@@ -234,9 +235,13 @@ runner thread blocks on a socket.
   controller reconstructs its schedules from the store; expired leases are
   reclaimed by the normal scheduler path.
 - **Artifacts.** With `--artifact-dir <path>`, the controller owns durable
-  artifact storage. Runners upload Capsule results through the artifact API and
-  download `artifact://` prompts to the configured prompt directory before
-  execution. Docker mode mounts that directory read-only into the container and
+  artifact storage. Artifact writes are write-once: re-uploading identical
+  bytes succeeds, different bytes at the same key return `409`. PUT responses
+  include the SHA-256 and size of the stored bytes; a completion that reports
+  them is verified against the stored artifact before it is accepted. Runners
+  upload
+  Capsule results through the artifact API and download `artifact://` prompts
+  to the configured prompt directory before execution. Docker mode mounts that directory read-only into the container and
   passes the container path to the worker.
   Agents never receive object-store credentials. The backend is a filesystem
   directory today; the HTTP artifact contract is the seam for an object-store
@@ -334,8 +339,8 @@ or environment variables.
 | `ArtifactIntegrationTest` | Controller artifact round-trip and runner materialization of an `artifact://` prompt before execution |
 | `SqliteStoreTest` | Flow/job/event/runner persistence across reopen, atomic flow-bundle rollback, conditional lease operations, expired-lease reclaim, completion replay, idempotency keys, a scheduler on the SQLite store, and controller recovery after restart |
 
-65 hermetic tests by default; 74 with `-DTAKT_ENABLE_SQLITE=ON`, 78 with
-`-DTAKT_WITH_CAPSULE=ON`, and 87 with both.
+66 hermetic tests by default; 76 with `-DTAKT_ENABLE_SQLITE=ON`, 79 with
+`-DTAKT_WITH_CAPSULE=ON`, and 90 with both.
 
 ## Distribution readiness
 
