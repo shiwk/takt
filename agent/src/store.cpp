@@ -16,7 +16,8 @@ void InMemoryStore::createFlow(const Flow& flow)
 void InMemoryStore::createFlowBundle(const Flow& flow,
                                       const std::vector<Job>& jobs,
                                       const std::vector<Event>& events,
-                                      const std::string& idempotencyKey)
+                                      const std::string& idempotencyKey,
+                                      const std::string& requestDigest)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     if (flows_.find(flow.id) != flows_.end())
@@ -30,8 +31,10 @@ void InMemoryStore::createFlowBundle(const Flow& flow,
     }
 
     flows_.emplace(flow.id, flow);
-    if (!idempotencyKey.empty())
+    if (!idempotencyKey.empty()) {
         flowIdempotency_[idempotencyKey] = flow.id;
+        flowRequestDigests_[idempotencyKey] = requestDigest;
+    }
     for (const Job& job : jobs)
         jobs_.emplace(job.id, job);
     for (const Event& event : events) {
@@ -67,6 +70,23 @@ void InMemoryStore::updateFlow(const Flow& flow)
     if (it == flows_.end())
         throw std::runtime_error("flow not found: " + flow.id);
     it->second = flow;
+}
+
+bool InMemoryStore::findFlowRequest(const std::string& key,
+                                    Flow& flow,
+                                    std::string& requestDigest) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto mapped = flowIdempotency_.find(key);
+    if (mapped == flowIdempotency_.end())
+        return false;
+    const auto stored = flows_.find(mapped->second);
+    if (stored == flows_.end())
+        return false;
+    flow = stored->second;
+    const auto digest = flowRequestDigests_.find(key);
+    requestDigest = digest == flowRequestDigests_.end() ? "" : digest->second;
+    return true;
 }
 
 std::optional<Flow> InMemoryStore::findFlowByIdempotencyKey(const std::string& key) const

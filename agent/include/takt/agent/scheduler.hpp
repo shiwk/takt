@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -31,6 +32,21 @@ struct SchedulerConfig {
     std::map<std::string, int> modelCaps;
 };
 
+// A queued job this runner cannot take yet, with the reason. Exposed so the
+// controller can report why work is waiting instead of silently skipping it.
+struct WaitingJob {
+    std::string jobId;
+    std::string flowId;
+    std::string nodeId;
+    std::string reason;
+};
+
+struct CompletionOutput {
+    std::string uri;
+    std::string sha256;
+    std::int64_t size = -1;
+};
+
 struct CompleteResult {
     bool accepted = false;
     std::string reason;
@@ -41,6 +57,10 @@ struct CompleteResult {
 // server thread and the controller ticker calls tick().
 class Scheduler {
 public:
+    using ArtifactDigestResolver =
+        std::function<bool(const std::string& uri, std::string& sha256,
+                           std::int64_t& size)>;
+
     Scheduler(std::shared_ptr<StateStore> store,
               std::shared_ptr<AgentRegistry> registry,
               SchedulerConfig config,
@@ -49,12 +69,17 @@ public:
     // Registers the supplied agents, validates the DAG, creates one Job per
     // node and queues the roots. A non-empty idempotency key makes the call
     // safe to repeat; the original flow is returned unchanged.
+    // Resolves and verifies static artifact inputs at admission time. The
+    // controller installs this; tests may leave it unset.
+    void setArtifactDigestResolver(ArtifactDigestResolver resolver);
+
     Flow submitFlow(const FlowSpec& spec,
                     const std::vector<AgentSpec>& agents,
                     const std::string& idempotencyKey = {});
 
     // Atomically leases up to `slots` runnable jobs to `runnerId`.
     std::vector<Job> claim(const std::string& runnerId, int slots);
+    std::vector<WaitingJob> waitingJobs(const std::string& runnerId) const;
 
     // Records a terminal result. A runner that lost its lease, or that is not
     // the current owner, is rejected with accepted=false.
@@ -63,6 +88,23 @@ public:
                             const std::string& leaseId,
                             bool success,
                             const std::string& resultUri,
+                            const std::string& error);
+    CompleteResult complete(const std::string& jobId,
+                            const std::string& runnerId,
+                            const std::string& leaseId,
+                            bool success,
+                            const std::string& resultUri,
+                            const std::string& resultSha256,
+                            const std::string& error);
+    // Named artifacts are authoritative when supplied; every declared output
+    // must be present and no undeclared name is accepted.
+    CompleteResult complete(const std::string& jobId,
+                            const std::string& runnerId,
+                            const std::string& leaseId,
+                            bool success,
+                            const std::string& resultUri,
+                            const std::string& resultSha256,
+                            const std::map<std::string, CompletionOutput>& outputs,
                             const std::string& error);
 
     bool heartbeatJob(const std::string& jobId, const std::string& runnerId,
@@ -100,7 +142,8 @@ private:
     bool resolveInputsLocked(const Flow& flow,
                              const Job& job,
                              const std::vector<Job>& jobs,
-                             std::map<std::string, std::string>& inputs) const;
+                             std::map<std::string, std::string>& inputs,
+                             std::map<std::string, std::string>& inputHashes) const;
     void promoteDependentsLocked(const std::string& flowId);
     void cancelDependentsLocked(const std::string& flowId);
     void updateFlowStatusLocked(const std::string& flowId);
@@ -112,6 +155,7 @@ private:
     std::shared_ptr<AgentRegistry> registry_;
     SchedulerConfig config_;
     std::shared_ptr<Clock> clock_;
+    ArtifactDigestResolver artifactResolver_;
 
     mutable std::mutex mutex_;
 };

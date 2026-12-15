@@ -260,6 +260,8 @@ void writeJob(rapidjson::Value& object, const Job& job, Allocator& allocator)
     addString(object, "input_uri", job.inputUri, allocator);
     writeStringArray(object, "requires", job.requiredCapabilities, allocator);
     writeStringMap(object, "inputs", job.inputs, allocator);
+    writeStringMap(object, "input_hashes", job.inputHashes, allocator);
+    writeStringMap(object, "output_hashes", job.outputHashes, allocator);
     writeStringMap(object, "outputs", job.outputs, allocator);
     addString(object, "result_uri", job.resultUri, allocator);
     addString(object, "error", job.error, allocator);
@@ -302,6 +304,8 @@ Job readJob(const rapidjson::Value& value)
     job.inputUri = readString(value, "input_uri");
     job.requiredCapabilities = readStringArray(value, "requires");
     job.inputs = readStringMap(value, "inputs");
+    job.inputHashes = readStringMap(value, "input_hashes");
+    job.outputHashes = readStringMap(value, "output_hashes");
     job.outputs = readStringMap(value, "outputs");
     job.resultUri = readString(value, "result_uri");
     job.error = readString(value, "error");
@@ -322,6 +326,8 @@ void writeFlowInputs(rapidjson::Value& object,
             addString(ref, "from_node", entry.second.fromNode, allocator);
         if (!entry.second.output.empty())
             addString(ref, "output", entry.second.output, allocator);
+        if (!entry.second.sha256.empty())
+            addString(ref, "sha256", entry.second.sha256, allocator);
         rapidjson::Value name(entry.first.c_str(), allocator);
         values.AddMember(name, ref, allocator);
     }
@@ -342,6 +348,7 @@ std::map<std::string, FlowInputRef> readFlowInputs(const rapidjson::Value& objec
         ref.uri = readString(it->value, "uri");
         ref.fromNode = readString(it->value, "from_node");
         ref.output = readString(it->value, "output");
+        ref.sha256 = readString(it->value, "sha256");
         result.emplace(std::string(it->name.GetString(), it->name.GetStringLength()),
                        std::move(ref));
     }
@@ -487,6 +494,7 @@ void writeTaskEnvelope(rapidjson::Value& object,
     rapidjson::Value policyName("policy", allocator);
     object.AddMember(policyName, policy, allocator);
     writeStringMap(object, "inputs", task.inputs, allocator);
+    writeStringMap(object, "input_hashes", task.inputHashes, allocator);
     rapidjson::Value outputs(rapidjson::kArrayType);
     for (const std::string& output : task.outputs)
         outputs.PushBack(rapidjson::Value(output.c_str(), allocator), allocator);
@@ -516,6 +524,7 @@ TaskEnvelope readTaskEnvelope(const rapidjson::Value& value)
     if (const rapidjson::Value* policy = member(value, "policy"))
         task.policy = readPolicy(*policy);
     task.inputs = readStringMap(value, "inputs");
+    task.inputHashes = readStringMap(value, "input_hashes");
     if (const rapidjson::Value* outputs = member(value, "outputs")) {
         if (!outputs->IsArray())
             throw JsonError("task.outputs must be an array");

@@ -41,6 +41,9 @@ struct Job {
     std::vector<std::string> requiredCapabilities;
     // Resolved named inputs and adopted named outputs for this attempt.
     std::map<std::string, std::string> inputs;
+    // SHA-256 per input or output name when the controller knows it.
+    std::map<std::string, std::string> inputHashes;
+    std::map<std::string, std::string> outputHashes;
     std::map<std::string, std::string> outputs;
     std::string resultUri;
     std::string error;

@@ -183,7 +183,7 @@ TEST_F(SqliteStoreTest, FlowBundleRollsBackOnDuplicateJob)
     event.flowId = "flow-bundle";
 
     EXPECT_THROW(
-        store.createFlowBundle(flow, jobs, {event}, "bundle-key"),
+        store.createFlowBundle(flow, jobs, {event}, "bundle-key", "digest"),
         std::runtime_error);
     EXPECT_FALSE(store.getFlow("flow-bundle").has_value());
     EXPECT_TRUE(store.listJobs("flow-bundle").empty());
@@ -411,6 +411,33 @@ TEST_F(SqliteStoreTest, ControllerRecoversFlowFromSqlite)
         EXPECT_EQ("recover-me", flow->spec.name);
         controller.stop();
     }
+}
+
+} // namespace
+} // namespace takt::agent
+
+namespace takt::agent {
+namespace {
+
+TEST_F(SqliteStoreTest, IdempotencyDigestIsPersisted)
+{
+    Flow flow;
+    flow.id = "flow-1";
+    flow.spec.name = "digest";
+    flow.spec.nodes.push_back(
+        FlowNode{"node-1", "agent-1", {}, "fake://input", {}, {}, {}, 0, 0});
+    {
+        SqliteStateStore store(path_);
+        ASSERT_TRUE(store.ok());
+        store.createFlowBundle(
+            flow, {makeJob("job-1")}, {}, "key-1", "digest-1");
+    }
+    SqliteStateStore reopened(path_);
+    Flow loaded;
+    std::string digest;
+    ASSERT_TRUE(reopened.findFlowRequest("key-1", loaded, digest));
+    EXPECT_EQ("flow-1", loaded.id);
+    EXPECT_EQ("digest-1", digest);
 }
 
 } // namespace

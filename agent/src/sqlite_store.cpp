@@ -121,6 +121,9 @@ void SqliteStateStore::ensureSchema()
     exec("CREATE TABLE IF NOT EXISTS flow_idempotency ("
          "key TEXT PRIMARY KEY,"
          "flow_id TEXT NOT NULL)");
+    // Added after the first release; existing rows keep an empty digest and
+    // are treated as legacy submissions.
+    exec("ALTER TABLE flow_idempotency ADD COLUMN digest TEXT NOT NULL DEFAULT ''");
     exec("CREATE TABLE IF NOT EXISTS job ("
          "job_id TEXT PRIMARY KEY,"
          "flow_id TEXT NOT NULL,"
@@ -158,7 +161,8 @@ void SqliteStateStore::createFlow(const Flow& flow)
 void SqliteStateStore::createFlowBundle(const Flow& flow,
                                         const std::vector<Job>& jobs,
                                         const std::vector<Event>& events,
-                                        const std::string& idempotencyKey)
+                                        const std::string& idempotencyKey,
+                                        const std::string& requestDigest)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!db_)
@@ -183,11 +187,12 @@ void SqliteStateStore::createFlowBundle(const Flow& flow,
         if (!idempotencyKey.empty()) {
             if (sqlite3_prepare_v2(
                     db_,
-                    "INSERT INTO flow_idempotency(key, flow_id) VALUES(?, ?)",
+                    "INSERT INTO flow_idempotency(key, flow_id, digest) VALUES(?, ?, ?)",
                     -1, &stmt, nullptr) != SQLITE_OK)
                 throwSqlite(db_, "prepare flow bundle key");
             sqlite3_bind_text(stmt, 1, idempotencyKey.c_str(), -1, SQLITE_TRANSIENT);
             sqlite3_bind_text(stmt, 2, flow.id.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 3, requestDigest.c_str(), -1, SQLITE_TRANSIENT);
             if (sqlite3_step(stmt) != SQLITE_DONE) {
                 sqlite3_finalize(stmt);
                 throwSqlite(db_, "insert flow bundle key");
@@ -296,25 +301,43 @@ void SqliteStateStore::updateFlow(const Flow& flow)
         throw std::runtime_error("flow not found: " + flow.id);
 }
 
-std::optional<Flow> SqliteStateStore::findFlowByIdempotencyKey(
-    const std::string& key) const
+bool SqliteStateStore::findFlowRequest(const std::string& key,
+                                       Flow& flow,
+                                       std::string& requestDigest) const
 {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!db_)
         throwSqlite(db_, "find flow idempotency");
 
     sqlite3_stmt* stmt = nullptr;
-    const char* sql = "SELECT flow_id FROM flow_idempotency WHERE key=?";
+    const char* sql = "SELECT flow_id, digest FROM flow_idempotency WHERE key=?";
     if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK)
         throwSqlite(db_, "prepare idempotency read");
     sqlite3_bind_text(stmt, 1, key.c_str(), -1, SQLITE_TRANSIENT);
     std::string flowId;
-    if (sqlite3_step(stmt) == SQLITE_ROW)
+    requestDigest.clear();
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
         flowId = textColumn(stmt, 0);
+        requestDigest = textColumn(stmt, 1);
+    }
     sqlite3_finalize(stmt);
     if (flowId.empty())
+        return false;
+    const auto stored = readFlow(db_, flowId);
+    if (!stored)
+        return false;
+    flow = *stored;
+    return true;
+}
+
+std::optional<Flow> SqliteStateStore::findFlowByIdempotencyKey(
+    const std::string& key) const
+{
+    Flow flow;
+    std::string digest;
+    if (!findFlowRequest(key, flow, digest))
         return std::nullopt;
-    return readFlow(db_, flowId);
+    return flow;
 }
 
 void SqliteStateStore::saveFlowIdempotencyKey(const std::string& key,

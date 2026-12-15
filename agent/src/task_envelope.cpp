@@ -18,6 +18,7 @@ TaskEnvelope taskEnvelopeFromJob(const Job& job)
     envelope.promptRef = job.promptRef;
     envelope.policy = job.policy;
     envelope.inputs = job.inputs;
+    envelope.inputHashes = job.inputHashes;
     if (!job.inputUri.empty() && !envelope.inputs.count("input"))
         envelope.inputs["input"] = job.inputUri;
     envelope.deadlineAtMs = job.leaseExpiresAtMs;

@@ -8,6 +8,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "takt/agent/agent_spec.hpp"
 #include "takt/agent/scheduler.hpp"
@@ -66,6 +67,10 @@ public:
     // prompt) points at and that are at least `retention` old. Returns the
     // number of removed files.
     std::size_t pruneArtifacts(std::chrono::seconds retention);
+
+    // Checks every adopted result/output artifact. Returns one line per
+    // missing or corrupt object so an operator can restore it from backup.
+    std::vector<std::string> verifyAdoptedArtifacts() const;
 
 private:
     http::Response handle(const http::Request& request);

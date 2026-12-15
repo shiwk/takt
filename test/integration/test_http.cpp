@@ -449,3 +449,144 @@ TEST_F(HttpTest, ListsRunnersAndAgents)
     ASSERT_TRUE(document["agents"].IsArray());
     EXPECT_EQ(1u, document["agents"].Size());
 }
+TEST_F(HttpTest, CompletionRejectsAnotherJobsArtifact)
+{
+    const std::string flowId = submitFlow();
+    ASSERT_FALSE(flowId.empty());
+    registerRunner("r1");
+    const auto job = leaseJob("r1");
+    ASSERT_TRUE(job.has_value());
+
+    ASSERT_TRUE(client_->request(
+        "PUT", "/v1/artifacts/jobs/job-other/result", "abc").ok);
+    const auto foreign = client_->post(
+        "/v1/jobs/" + job->id + "/complete",
+        "{\"runner_id\":\"r1\",\"lease_id\":\"" + job->leaseId
+            + "\",\"success\":true,"
+              "\"result_uri\":\"artifact://jobs/job-other/result\","
+              "\"result_sha256\":"
+              "\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\","
+              "\"result_size\":3}");
+    EXPECT_EQ(409, foreign.status) << foreign.body;
+    EXPECT_NE(std::string::npos, foreign.body.find("belong"));
+}
+
+TEST_F(HttpTest, RejectsAStaticInputArtifactThatDoesNotExist)
+{
+    agent::AgentSpec worker;
+    worker.id = "worker";
+    worker.runtime = "fake";
+    worker.model = "model";
+
+    agent::FlowNode node;
+    node.id = "root";
+    node.agentId = "worker";
+    node.inputs["source"] = agent::FlowInputRef{
+        "artifact://inputs/missing", "", "", ""};
+
+    agent::FlowSpec spec;
+    spec.name = "missing-input";
+    spec.nodes = {node};
+
+    const auto result = client_->post(
+        "/v1/flows",
+        "{\"flow\":" + agent::toJson(spec)
+            + ",\"agents\":[" + agent::toJson(worker) + "]}");
+    EXPECT_EQ(400, result.status) << result.body;
+}
+
+TEST_F(HttpTest, ReportsAdoptedArtifactsMissingFromStorage)
+{
+    agent::Job job;
+    job.id = "job-adopted";
+    job.flowId = "flow-adopted";
+    job.resultUri = "artifact://jobs/missing/result";
+    job.outputs["final"] = "artifact://jobs/missing/result";
+    job.outputHashes["final"] = "00";
+    controller_->store().createJob(job);
+
+    const auto issues = controller_->verifyAdoptedArtifacts();
+    ASSERT_EQ(1u, issues.size());
+    EXPECT_NE(std::string::npos, issues[0].find("missing adopted artifact"));
+}
+
+TEST_F(HttpTest, LeaseReportsJobsWaitingForRunnerCapabilities)
+{
+    registerRunner("plain");
+    agent::AgentSpec worker;
+    worker.id = "worker";
+    worker.runtime = "fake";
+    worker.model = "model";
+
+    agent::FlowNode node;
+    node.id = "root";
+    node.agentId = "worker";
+    node.requiredCapabilities = {"gpu"};
+    agent::FlowSpec spec;
+    spec.name = "gpu-flow";
+    spec.nodes = {node};
+
+    const auto submitted = client_->post(
+        "/v1/flows",
+        "{\"flow\":" + agent::toJson(spec)
+            + ",\"agents\":[" + agent::toJson(worker) + "]}");
+    ASSERT_EQ(201, submitted.status) << submitted.body;
+
+    const auto lease = client_->post(
+        "/v1/runners/plain/lease", "{\"slots\":1}");
+    ASSERT_TRUE(lease.ok) << lease.error;
+    const auto document = agent::parseJsonObject(lease.body);
+    EXPECT_TRUE(document["jobs"].Empty());
+    ASSERT_EQ(1u, document["waiting"].Size());
+    EXPECT_STREQ("missing capability gpu",
+                 document["waiting"][0]["reason"].GetString());
+}
+
+TEST_F(HttpTest, AcceptsNamedOutputArtifactsInCompletion)
+{
+    agent::AgentSpec worker;
+    worker.id = "worker";
+    worker.runtime = "fake";
+    worker.model = "model";
+    agent::FlowNode node;
+    node.id = "root";
+    node.agentId = "worker";
+    node.outputs = {"fields"};
+    agent::FlowSpec spec;
+    spec.name = "named";
+    spec.nodes = {node};
+
+    const auto submitted = client_->post(
+        "/v1/flows",
+        "{\"flow\":" + agent::toJson(spec)
+            + ",\"agents\":[" + agent::toJson(worker) + "]}");
+    ASSERT_EQ(201, submitted.status) << submitted.body;
+    const std::string flowId =
+        agent::parseJsonObject(submitted.body)["id"].GetString();
+
+    registerRunner("r1");
+    const auto job = leaseJob("r1");
+    ASSERT_TRUE(job.has_value());
+
+    const std::string key = "jobs/" + job->id + "/result-fields";
+    ASSERT_TRUE(client_->request("PUT", "/v1/artifacts/" + key, "abc").ok);
+    const auto completed = client_->post(
+        "/v1/jobs/" + job->id + "/complete",
+        "{\"runner_id\":\"r1\",\"lease_id\":\"" + job->leaseId
+            + "\",\"success\":true,"
+              "\"outputs\":{\"fields\":{\"uri\":\"artifact://" + key
+            + "\",\"sha256\":"
+              "\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\","
+              "\"size\":3}}}");
+    ASSERT_TRUE(completed.ok) << completed.error;
+    EXPECT_EQ(200, completed.status) << completed.body;
+
+    const auto flow = client_->get("/v1/flows/" + flowId);
+    ASSERT_TRUE(flow.ok) << flow.error;
+    const auto document = agent::parseJsonObject(flow.body);
+    ASSERT_EQ(1u, document["jobs"].Size());
+    const auto& outputs = document["jobs"][0]["outputs"];
+    ASSERT_TRUE(outputs.IsObject());
+    EXPECT_STREQ(("artifact://" + key).c_str(),
+                 outputs["fields"].GetString());
+}

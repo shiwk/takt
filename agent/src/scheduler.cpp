@@ -1,5 +1,6 @@
 #include "takt/agent/scheduler.hpp"
 
+#include "takt/agent/json.hpp"
 #include "takt/agent/task_envelope.hpp"
 
 #include <rapidjson/document.h>
@@ -12,6 +13,33 @@
 
 namespace takt::agent {
 namespace {
+
+std::string submissionDigest(const FlowSpec& spec, const AgentRegistry& registry)
+{
+    std::string canonical = toJson(spec);
+    canonical += "\n";
+    for (const FlowNode& node : spec.nodes) {
+        const auto agent = registry.get(node.agentId);
+        canonical += agent ? toJson(*agent) : std::string();
+        canonical += "\n";
+    }
+    return canonical;
+}
+
+// Empty when the runner satisfies the job's capability and protocol floor.
+std::string capabilityMismatch(const Job& job,
+                               int runnerProtocolVersion,
+                               const std::set<std::string>& runnerCapabilities)
+{
+    for (const std::string& required : job.requiredCapabilities) {
+        if (!runnerCapabilities.count(required))
+            return "missing capability " + required;
+        if (required == "task-envelope.v1"
+            && runnerProtocolVersion < kTaskProtocolVersion)
+            return "runner protocol is older than task-envelope.v1";
+    }
+    return {};
+}
 
 const FlowNode* findNode(const FlowSpec& spec, const std::string& nodeId)
 {
@@ -95,6 +123,12 @@ Scheduler::Scheduler(std::shared_ptr<StateStore> store,
         config_.maxBackoffMs = config_.retryBackoffMs;
 }
 
+void Scheduler::setArtifactDigestResolver(ArtifactDigestResolver resolver)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    artifactResolver_ = std::move(resolver);
+}
+
 Flow Scheduler::submitFlow(const FlowSpec& spec,
                            const std::vector<AgentSpec>& agents,
                            const std::string& idempotencyKey)
@@ -102,14 +136,23 @@ Flow Scheduler::submitFlow(const FlowSpec& spec,
     std::lock_guard<std::mutex> lock(mutex_);
     const Timestamp now = clock_->nowMs();
 
-    if (!idempotencyKey.empty()) {
-        const auto existing = store_->findFlowByIdempotencyKey(idempotencyKey);
-        if (existing)
-            return *existing;
-    }
-
     for (const AgentSpec& agent : agents)
         registry_->add(agent);
+
+    // The digest covers the flow definition and the resolved agent snapshot,
+    // so reusing a key with different content is a conflict instead of a
+    // silent return of the earlier flow.
+    const std::string requestDigest = submissionDigest(spec, *registry_);
+    if (!idempotencyKey.empty()) {
+        Flow existing;
+        std::string existingDigest;
+        if (store_->findFlowRequest(idempotencyKey, existing, existingDigest)) {
+            if (!existingDigest.empty() && existingDigest != requestDigest)
+                throw std::invalid_argument(
+                    "idempotency key was already used with a different request");
+            return existing;
+        }
+    }
 
     const ValidationResult validation = validateFlow(spec, *registry_);
     if (!validation.ok)
@@ -151,11 +194,33 @@ Flow Scheduler::submitFlow(const FlowSpec& spec,
         job.updatedAtMs = now;
         job.inputUri = node.inputUri;
         job.requiredCapabilities = node.requiredCapabilities;
-        if (!node.inputUri.empty())
+        if (!node.inputUri.empty()) {
             job.inputs["input"] = node.inputUri;
+            if (artifactResolver_
+                && node.inputUri.rfind("artifact://", 0) == 0) {
+                std::string digest;
+                std::int64_t size = -1;
+                if (!artifactResolver_(node.inputUri, digest, size))
+                    throw std::invalid_argument(
+                        "input artifact is not readable: " + node.inputUri);
+                if (!digest.empty())
+                    job.inputHashes["input"] = digest;
+            }
+        }
         for (const auto& input : node.inputs) {
-            if (!input.second.uri.empty())
-                job.inputs[input.first] = input.second.uri;
+            if (input.second.uri.empty())
+                continue;
+            job.inputs[input.first] = input.second.uri;
+            std::string digest = input.second.sha256;
+            if (digest.empty() && artifactResolver_
+                && input.second.uri.rfind("artifact://", 0) == 0) {
+                std::int64_t size = -1;
+                if (!artifactResolver_(input.second.uri, digest, size))
+                    throw std::invalid_argument(
+                        "input artifact is not readable: " + input.second.uri);
+            }
+            if (!digest.empty())
+                job.inputHashes[input.first] = digest;
         }
         job.idempotencyKey = flow.id + "/" + node.id;
         jobs.push_back(job);
@@ -165,7 +230,7 @@ Flow Scheduler::submitFlow(const FlowSpec& spec,
                 "job.queued", flow.id, job.id, queuedData(node.id)));
     }
 
-    store_->createFlowBundle(flow, jobs, events, idempotencyKey);
+    store_->createFlowBundle(flow, jobs, events, idempotencyKey, requestDigest);
     return flow;
 }
 
@@ -216,21 +281,8 @@ std::vector<Job> Scheduler::claim(const std::string& runnerId, int slots)
             if (!runnerRuntime.empty() && !job.runtime.empty()
                 && job.runtime != runnerRuntime)
                 continue;
-            bool hasCapabilities = true;
-            for (const std::string& required : job.requiredCapabilities) {
-                if (!runnerCapabilities.count(required)) {
-                    hasCapabilities = false;
-                    break;
-                }
-                // The envelope capability also has a numeric protocol floor,
-                // so a mislabelled old runner cannot receive new contracts.
-                if (required == "task-envelope.v1"
-                    && runnerProtocolVersion < kTaskProtocolVersion) {
-                    hasCapabilities = false;
-                    break;
-                }
-            }
-            if (!hasCapabilities)
+            if (!capabilityMismatch(
+                    job, runnerProtocolVersion, runnerCapabilities).empty())
                 continue;
             candidates.push_back(job);
         }
@@ -273,7 +325,9 @@ std::vector<Job> Scheduler::claim(const std::string& runnerId, int slots)
         // A downstream job becomes claimable only when every named input can
         // be resolved from an adopted predecessor output.
         std::map<std::string, std::string> resolvedInputs;
-        if (!flow || !resolveInputsLocked(*flow, candidate, all, resolvedInputs))
+        std::map<std::string, std::string> resolvedHashes;
+        if (!flow || !resolveInputsLocked(
+                *flow, candidate, all, resolvedInputs, resolvedHashes))
             continue;
 
         const std::string leaseId = newId("lease");
@@ -287,6 +341,7 @@ std::vector<Job> Scheduler::claim(const std::string& runnerId, int slots)
 
         Job claimedJob = *updated;
         claimedJob.inputs = resolvedInputs;
+        claimedJob.inputHashes = resolvedHashes;
         store_->updateJob(claimedJob);
 
         claimed.push_back(claimedJob);
@@ -307,11 +362,68 @@ std::vector<Job> Scheduler::claim(const std::string& runnerId, int slots)
     return claimed;
 }
 
+std::vector<WaitingJob> Scheduler::waitingJobs(const std::string& runnerId) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::string runnerRuntime;
+    int protocolVersion = 0;
+    std::set<std::string> capabilities;
+    for (const RunnerInfo& runner : store_->listRunners()) {
+        if (runner.id == runnerId) {
+            runnerRuntime = runner.runtime;
+            protocolVersion = runner.protocolVersion;
+            capabilities.insert(runner.capabilities.begin(),
+                                runner.capabilities.end());
+            break;
+        }
+    }
+
+    std::vector<WaitingJob> waiting;
+    for (const Job& job : store_->listJobs()) {
+        if (job.status != JobStatus::Queued)
+            continue;
+        if (!runnerRuntime.empty() && !job.runtime.empty()
+            && job.runtime != runnerRuntime)
+            continue;
+        const std::string reason = capabilityMismatch(
+            job, protocolVersion, capabilities);
+        if (reason.empty())
+            continue;
+        waiting.push_back({job.id, job.flowId, job.nodeId, reason});
+    }
+    return waiting;
+}
+
 CompleteResult Scheduler::complete(const std::string& jobId,
                                    const std::string& runnerId,
                                    const std::string& leaseId,
                                    bool success,
                                    const std::string& resultUri,
+                                   const std::string& error)
+{
+    return complete(jobId, runnerId, leaseId, success, resultUri, std::string{},
+                    std::map<std::string, CompletionOutput>{}, error);
+}
+
+CompleteResult Scheduler::complete(const std::string& jobId,
+                                   const std::string& runnerId,
+                                   const std::string& leaseId,
+                                   bool success,
+                                   const std::string& resultUri,
+                                   const std::string& resultSha256,
+                                   const std::string& error)
+{
+    return complete(jobId, runnerId, leaseId, success, resultUri, resultSha256,
+                    std::map<std::string, CompletionOutput>{}, error);
+}
+
+CompleteResult Scheduler::complete(const std::string& jobId,
+                                   const std::string& runnerId,
+                                   const std::string& leaseId,
+                                   bool success,
+                                   const std::string& resultUri,
+                                   const std::string& resultSha256,
+                                   const std::map<std::string, CompletionOutput>& namedOutputs,
                                    const std::string& error)
 {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -338,10 +450,25 @@ CompleteResult Scheduler::complete(const std::string& jobId,
     const auto flow = existing ? store_->getFlow(existing->flowId) : std::nullopt;
     const FlowNode* node = flow ? findNode(flow->spec, existing->nodeId) : nullptr;
     if (success && node) {
-        for (const std::string& name : node->outputs)
-            outputs[name] = resultUri;
-        if (!outputs.empty() && resultUri.empty())
-            return {false, "job declares outputs but reported no result_uri"};
+        if (!namedOutputs.empty()) {
+            std::set<std::string> declared(node->outputs.begin(), node->outputs.end());
+            for (const auto& named : namedOutputs) {
+                if (!declared.count(named.first))
+                    return {false, "completion reports undeclared output '" + named.first + "'"};
+                if (!named.second.uri.empty())
+                    outputs[named.first] = named.second.uri;
+            }
+            for (const std::string& name : node->outputs) {
+                const auto found = namedOutputs.find(name);
+                if (found == namedOutputs.end() || found->second.uri.empty())
+                    return {false, "completion is missing declared output '" + name + "'"};
+            }
+        } else {
+            for (const std::string& name : node->outputs)
+                outputs[name] = resultUri;
+            if (!outputs.empty() && resultUri.empty())
+                return {false, "job declares outputs but reported no result_uri"};
+        }
     }
 
     if (!store_->tryCompleteJob(
@@ -354,6 +481,16 @@ CompleteResult Scheduler::complete(const std::string& jobId,
 
     Job job = *stored;
     if (success) {
+        if (node) {
+            for (const std::string& name : node->outputs) {
+                const auto named = namedOutputs.find(name);
+                const std::string digest = named != namedOutputs.end()
+                    ? named->second.sha256 : resultSha256;
+                if (!digest.empty())
+                    job.outputHashes[name] = digest;
+            }
+            store_->updateJob(job);
+        }
         appendEvent("job.succeeded", job.flowId, job.id, succeededData(job.resultUri));
         promoteDependentsLocked(job.flowId);
     } else if (job.attempts < job.maxAttempts) {
@@ -585,16 +722,21 @@ void Scheduler::appendEvent(const std::string& type,
 bool Scheduler::resolveInputsLocked(const Flow& flow,
                                     const Job& job,
                                     const std::vector<Job>& jobs,
-                                    std::map<std::string, std::string>& inputs) const
+                                    std::map<std::string, std::string>& inputs,
+                                    std::map<std::string, std::string>& inputHashes) const
 {
     const FlowNode* node = findNode(flow.spec, job.nodeId);
     if (!node)
         return false;
 
     inputs.clear();
+    inputHashes.clear();
     for (const auto& input : node->inputs) {
         if (!input.second.uri.empty()) {
             inputs[input.first] = input.second.uri;
+            const auto digest = job.inputHashes.find(input.first);
+            if (digest != job.inputHashes.end())
+                inputHashes[input.first] = digest->second;
             continue;
         }
         const Job* predecessor = nullptr;
@@ -611,9 +753,16 @@ bool Scheduler::resolveInputsLocked(const Flow& flow,
         if (output == predecessor->outputs.end() || output->second.empty())
             return false;
         inputs[input.first] = output->second;
+        const auto digest = predecessor->outputHashes.find(input.second.output);
+        if (digest != predecessor->outputHashes.end() && !digest->second.empty())
+            inputHashes[input.first] = digest->second;
     }
-    if (!node->inputUri.empty())
+    if (!node->inputUri.empty()) {
         inputs["input"] = node->inputUri;
+        const auto digest = job.inputHashes.find("input");
+        if (digest != job.inputHashes.end())
+            inputHashes["input"] = digest->second;
+    }
     return true;
 }
 

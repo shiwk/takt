@@ -39,13 +39,19 @@ public:
 
     virtual void createFlow(const Flow& flow) = 0;
     // Atomic flow creation: flow, idempotency key, initial jobs and events.
+    // requestDigest is the canonical submission request used to reject a
+    // reused idempotency key with different content.
     virtual void createFlowBundle(const Flow& flow,
                                   const std::vector<Job>& jobs,
                                   const std::vector<Event>& events,
-                                  const std::string& idempotencyKey) = 0;
+                                  const std::string& idempotencyKey,
+                                  const std::string& requestDigest) = 0;
     virtual std::optional<Flow> getFlow(const std::string& flowId) const = 0;
     virtual std::vector<Flow> listFlows() const = 0;
     virtual void updateFlow(const Flow& flow) = 0;
+    virtual bool findFlowRequest(const std::string& key,
+                                 Flow& flow,
+                                 std::string& requestDigest) const = 0;
     virtual std::optional<Flow> findFlowByIdempotencyKey(const std::string& key) const = 0;
     virtual void saveFlowIdempotencyKey(const std::string& key, const std::string& flowId) = 0;
 
@@ -100,10 +106,14 @@ public:
     void createFlowBundle(const Flow& flow,
                           const std::vector<Job>& jobs,
                           const std::vector<Event>& events,
-                          const std::string& idempotencyKey) override;
+                          const std::string& idempotencyKey,
+                          const std::string& requestDigest) override;
     std::optional<Flow> getFlow(const std::string& flowId) const override;
     std::vector<Flow> listFlows() const override;
     void updateFlow(const Flow& flow) override;
+    bool findFlowRequest(const std::string& key,
+                         Flow& flow,
+                         std::string& requestDigest) const override;
     std::optional<Flow> findFlowByIdempotencyKey(const std::string& key) const override;
     void saveFlowIdempotencyKey(const std::string& key, const std::string& flowId) override;
 
@@ -144,6 +154,7 @@ private:
     mutable std::mutex mutex_;
     std::map<std::string, Flow> flows_;
     std::map<std::string, std::string> flowIdempotency_;
+    std::map<std::string, std::string> flowRequestDigests_;
     std::map<std::string, Job> jobs_;
     std::vector<Event> events_;
     std::uint64_t nextEventSeq_ = 0;

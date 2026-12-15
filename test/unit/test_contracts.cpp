@@ -411,6 +411,7 @@ TEST(ContractsTest, TaskEnvelopeRoundTripsExecutionFields)
     job.policy.sandbox = "read-only";
     job.policy.wallSeconds = 30;
     job.inputs["fields"] = "artifact://jobs/extract/result";
+    job.inputHashes["fields"] = "hash-fields";
     job.inputUri = "artifact://inputs/document-a";
     job.leaseExpiresAtMs = 1700000060000LL;
 
@@ -429,6 +430,7 @@ TEST(ContractsTest, TaskEnvelopeRoundTripsExecutionFields)
     EXPECT_EQ(task.nodeId, restored.nodeId);
     EXPECT_EQ(task.leaseId, restored.leaseId);
     EXPECT_EQ(task.inputs, restored.inputs);
+    EXPECT_EQ("hash-fields", restored.inputHashes.at("fields"));
     EXPECT_EQ(30, restored.policy.wallSeconds);
     EXPECT_EQ(task.deadlineAtMs, restored.deadlineAtMs);
 }

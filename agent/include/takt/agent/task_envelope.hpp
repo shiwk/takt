@@ -34,6 +34,8 @@ struct TaskEnvelope {
     // Resolved named inputs: URI per input name. A legacy node with only
     // input_uri exposes it as the "input" entry.
     std::map<std::string, std::string> inputs;
+    // SHA-256 per input name, parallel to inputs.
+    std::map<std::string, std::string> inputHashes;
     // Output names this attempt must produce.
     std::vector<std::string> outputs;
     // Absolute deadline in milliseconds since the Unix epoch; zero means none.

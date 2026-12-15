@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <iterator>
 #include <set>
 #include <stdexcept>
@@ -103,6 +104,21 @@ std::string jobsArray(const std::vector<Job>& jobs)
     return body;
 }
 
+std::string waitingArray(const std::vector<agent::WaitingJob>& waiting)
+{
+    std::string body = "[";
+    for (std::size_t i = 0; i < waiting.size(); ++i) {
+        if (i > 0)
+            body += ',';
+        body += "{\"job_id\":" + quote(waiting[i].jobId)
+            + ",\"flow_id\":" + quote(waiting[i].flowId)
+            + ",\"node_id\":" + quote(waiting[i].nodeId)
+            + ",\"reason\":" + quote(waiting[i].reason) + "}";
+    }
+    body += ']';
+    return body;
+}
+
 std::string eventsArray(const std::vector<agent::Event>& events)
 {
     std::string body = "[";
@@ -140,13 +156,37 @@ std::string artifactPath(const std::string& root, const std::string& key)
     return root + "/" + key;
 }
 
+bool artifactDigest(const std::string& root,
+                    const std::string& uri,
+                    std::string& sha256,
+                    std::int64_t& size)
+{
+    static const std::string prefix = "artifact://";
+    if (uri.rfind(prefix, 0) != 0 || root.empty())
+        return false;
+    const std::string key = uri.substr(prefix.size());
+    if (key.empty() || key.front() == '/' || key.find("..") != std::string::npos
+        || key.find('\\') != std::string::npos)
+        return false;
+    std::ifstream input(artifactPath(root, key), std::ios::binary);
+    if (!input)
+        return false;
+    const std::string body((std::istreambuf_iterator<char>(input)),
+                           std::istreambuf_iterator<char>());
+    sha256 = http::sha256Hex(body);
+    size = static_cast<std::int64_t>(body.size());
+    return true;
+}
+
 // Returns an empty string when the stored bytes match the report, or a
 // human-readable reason otherwise. Non-artifact URIs have no stored bytes to
 // verify and are accepted.
 std::string verifyArtifact(const std::string& root,
                            const std::string& uri,
                            const std::string& expectedSha,
-                           std::int64_t expectedSize)
+                           std::int64_t expectedSize,
+                           const std::string& jobId,
+                           const std::string& leaseId)
 {
     static const std::string prefix = "artifact://";
     if (uri.rfind(prefix, 0) != 0)
@@ -157,6 +197,24 @@ std::string verifyArtifact(const std::string& root,
         return "invalid artifact uri";
     if (root.empty())
         return "artifact storage is disabled";
+
+    // Result keys written by the runner are jobs/<job>/<lease>/result.json.
+    // Do not let one job adopt another job's artifact under that layout.
+    static const std::string jobsPrefix = "jobs/";
+    if (key.rfind(jobsPrefix, 0) == 0) {
+        const std::string rest = key.substr(jobsPrefix.size());
+        const std::size_t firstSlash = rest.find('/');
+        const std::string ownerJob = rest.substr(0, firstSlash);
+        if (ownerJob.rfind("job", 0) == 0 && ownerJob != jobId)
+            return "artifact does not belong to this job";
+        if (firstSlash != std::string::npos) {
+            const std::string afterJob = rest.substr(firstSlash + 1);
+            const std::size_t secondSlash = afterJob.find('/');
+            const std::string ownerLease = afterJob.substr(0, secondSlash);
+            if (ownerLease.rfind("lease", 0) == 0 && ownerLease != leaseId)
+                return "artifact does not belong to this lease";
+        }
+    }
 
     std::ifstream input(artifactPath(root, key), std::ios::binary);
     if (!input)
@@ -206,6 +264,10 @@ Controller::Controller(Config config,
 
     scheduler_ = std::make_shared<agent::Scheduler>(
         store_, registry_, schedulerConfig, clock_);
+    scheduler_->setArtifactDigestResolver(
+        [this](const std::string& uri, std::string& sha256, std::int64_t& size) {
+            return artifactDigest(config_.artifactDir, uri, sha256, size);
+        });
 
     if (!config_.artifactDir.empty()) {
         std::error_code error;
@@ -236,6 +298,8 @@ void Controller::start()
 
     server_->start();
     running_.store(true);
+    for (const std::string& issue : verifyAdoptedArtifacts())
+        std::cerr << "takt_controller: " << issue << '\n';
 
     if (config_.tickMs > 0) {
         ticker_ = std::thread([this, lastPrune = std::chrono::steady_clock::now()]() mutable {
@@ -258,6 +322,49 @@ void Controller::start()
             }
         });
     }
+}
+
+std::vector<std::string> Controller::verifyAdoptedArtifacts() const
+{
+    std::vector<std::string> issues;
+    if (config_.artifactDir.empty())
+        return issues;
+    for (const Job& job : store_->listJobs()) {
+        std::set<std::string> seen;
+        std::vector<std::pair<std::string, std::string>> checks; // name, uri
+        if (!job.resultUri.empty())
+            checks.emplace_back("result", job.resultUri);
+        for (const auto& output : job.outputs)
+            checks.emplace_back(output.first, output.second);
+        for (const auto& check : checks) {
+            const std::string& uri = check.second;
+            if (!seen.insert(uri).second)
+                continue;
+            static const std::string prefix = "artifact://";
+            if (uri.rfind(prefix, 0) != 0)
+                continue;
+            const std::string key = uri.substr(prefix.size());
+            if (key.empty() || key.find("..") != std::string::npos)
+                continue;
+            std::ifstream input(artifactPath(config_.artifactDir, key),
+                                std::ios::binary);
+            if (!input) {
+                issues.push_back("missing adopted artifact " + uri
+                                 + " (job " + job.id + ", output "
+                                 + check.first + ")");
+                continue;
+            }
+            const std::string body((std::istreambuf_iterator<char>(input)),
+                                   std::istreambuf_iterator<char>());
+            const auto hash = job.outputHashes.find(check.first);
+            if (hash != job.outputHashes.end() && !hash->second.empty()
+                && http::sha256Hex(body) != hash->second)
+                issues.push_back("corrupt adopted artifact " + uri
+                                 + " (job " + job.id + ", output "
+                                 + check.first + ")");
+        }
+    }
+    return issues;
 }
 
 std::size_t Controller::pruneArtifacts(std::chrono::seconds retention)
@@ -573,7 +680,11 @@ http::Response Controller::handle(const http::Request& request)
             }
 
             const auto jobs = scheduler_->claim(runnerId, slots);
-            return jsonResponse(200, "{\"jobs\":" + jobsArray(jobs) + "}");
+            const auto waiting = scheduler_->waitingJobs(runnerId);
+            return jsonResponse(
+                200,
+                "{\"jobs\":" + jobsArray(jobs)
+                    + ",\"waiting\":" + waitingArray(waiting) + "}");
         }
 
         if (segments.size() == 4 && segments[0] == "v1" && segments[1] == "jobs"
@@ -609,9 +720,34 @@ http::Response Controller::handle(const http::Request& request)
                 agent::jsonInt64(document, "result_size", -1);
             if (!expectedSha.empty() || expectedSize >= 0) {
                 const std::string mismatch = verifyArtifact(
-                    config_.artifactDir, resultUri, expectedSha, expectedSize);
+                    config_.artifactDir, resultUri, expectedSha, expectedSize,
+                    segments[2], leaseId);
                 if (!mismatch.empty())
                     return errorResponse(409, mismatch);
+            }
+
+            std::map<std::string, agent::CompletionOutput> namedOutputs;
+            const auto outputsIt = document.FindMember("outputs");
+            if (outputsIt != document.MemberEnd()) {
+                if (!outputsIt->value.IsObject())
+                    return errorResponse(400, "outputs must be an object");
+                for (auto it = outputsIt->value.MemberBegin();
+                     it != outputsIt->value.MemberEnd(); ++it) {
+                    if (!it->value.IsObject())
+                        return errorResponse(400, "each output must be an object");
+                    agent::CompletionOutput output;
+                    output.uri = agent::jsonString(it->value, "uri");
+                    output.sha256 = agent::jsonString(it->value, "sha256");
+                    output.size = agent::jsonInt64(it->value, "size", -1);
+                    const std::string mismatch = verifyArtifact(
+                        config_.artifactDir, output.uri, output.sha256, output.size,
+                        segments[2], leaseId);
+                    if (!mismatch.empty())
+                        return errorResponse(409, mismatch);
+                    namedOutputs.emplace(
+                        std::string(it->name.GetString(), it->name.GetStringLength()),
+                        std::move(output));
+                }
             }
 
             const agent::CompleteResult result = scheduler_->complete(
@@ -620,6 +756,8 @@ http::Response Controller::handle(const http::Request& request)
                 leaseId,
                 agent::jsonBool(document, "success", false),
                 resultUri,
+                expectedSha,
+                namedOutputs,
                 agent::jsonString(document, "error"));
 
             if (!result.accepted) {

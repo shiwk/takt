@@ -16,6 +16,9 @@ struct FlowInputRef {
     std::string uri;
     std::string fromNode;
     std::string output;
+    // Optional client-supplied SHA-256 of a static URI. The controller
+    // resolves and verifies it when artifact storage is available.
+    std::string sha256;
 };
 
 struct FlowOutputRef {

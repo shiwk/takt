@@ -26,10 +26,14 @@ public:
     void createFlowBundle(const Flow& flow,
                           const std::vector<Job>& jobs,
                           const std::vector<Event>& events,
-                          const std::string& idempotencyKey) override;
+                          const std::string& idempotencyKey,
+                          const std::string& requestDigest) override;
     std::optional<Flow> getFlow(const std::string& flowId) const override;
     std::vector<Flow> listFlows() const override;
     void updateFlow(const Flow& flow) override;
+    bool findFlowRequest(const std::string& key,
+                         Flow& flow,
+                         std::string& requestDigest) const override;
     std::optional<Flow> findFlowByIdempotencyKey(const std::string& key) const override;
     void saveFlowIdempotencyKey(const std::string& key, const std::string& flowId) override;
 

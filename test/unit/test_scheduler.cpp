@@ -851,3 +851,141 @@ TEST(SchedulerTest, OldProtocolRunnerCannotClaimEnvelopeTasks)
         {"old-runner", 1, "fake", 1, {"task-envelope.v1"}, 0});
     ASSERT_EQ(1u, fixture.claim("old-runner").size());
 }
+
+TEST(SchedulerTest, IdempotencyKeyRejectsADifferentRequest)
+{
+    Fixture fixture;
+    FlowSpec spec;
+    spec.name = "idempotent";
+    spec.nodes.push_back(makeNode("root", "worker"));
+
+    const Flow first = fixture.submit(spec, {makeAgent("worker")}, "business-key");
+    const Flow repeated = fixture.submit(spec, {makeAgent("worker")}, "business-key");
+    EXPECT_EQ(first.id, repeated.id);
+
+    FlowSpec changed = spec;
+    changed.name = "different";
+    EXPECT_THROW(
+        fixture.submit(changed, {makeAgent("worker")}, "business-key"),
+        std::invalid_argument);
+}
+
+TEST(SchedulerTest, ResolvesStaticAndAdoptedInputHashes)
+{
+    Fixture fixture;
+    fixture.scheduler->setArtifactDigestResolver(
+        [](const std::string& uri, std::string& sha, std::int64_t& size) {
+            if (uri != "artifact://inputs/source")
+                return false;
+            sha = "hash-source";
+            size = 7;
+            return true;
+        });
+
+    FlowSpec spec;
+    spec.name = "hashes";
+
+    FlowNode extract;
+    extract.id = "extract";
+    extract.agentId = "worker";
+    extract.inputs["source"] = FlowInputRef{"artifact://inputs/source", "", "", ""};
+    extract.outputs = {"fields"};
+
+    FlowNode validate;
+    validate.id = "validate";
+    validate.agentId = "worker";
+    validate.dependsOn = {"extract"};
+    validate.inputs["fields"] = FlowInputRef{"", "extract", "fields", ""};
+
+    spec.nodes = {extract, validate};
+    const Flow flow = fixture.submit(spec, {makeAgent("worker")});
+
+    auto claimed = fixture.claim("runner");
+    ASSERT_EQ(1u, claimed.size());
+    EXPECT_EQ("hash-source", claimed[0].inputHashes.at("source"));
+
+    const CompleteResult completed = fixture.scheduler->complete(
+        claimed[0].id, "runner", claimed[0].leaseId, true,
+        "artifact://jobs/extract/result", "hash-fields", "");
+    ASSERT_TRUE(completed.accepted) << completed.reason;
+
+    claimed = fixture.claim("runner");
+    ASSERT_EQ(1u, claimed.size());
+    EXPECT_EQ("hash-fields", claimed[0].inputHashes.at("fields"));
+}
+
+TEST(SchedulerTest, RejectsAnUnreadableStaticArtifact)
+{
+    Fixture fixture;
+    fixture.scheduler->setArtifactDigestResolver(
+        [](const std::string&, std::string&, std::int64_t&) { return false; });
+
+    FlowSpec spec;
+    spec.name = "missing-input";
+    FlowNode node;
+    node.id = "root";
+    node.agentId = "worker";
+    node.inputs["source"] = FlowInputRef{"artifact://inputs/missing", "", "", ""};
+    spec.nodes = {node};
+
+    EXPECT_THROW(fixture.submit(spec, {makeAgent("worker")}), std::invalid_argument);
+}
+
+TEST(SchedulerTest, AdoptsNamedCompletionArtifacts)
+{
+    Fixture fixture;
+    FlowSpec spec;
+    spec.name = "named-outputs";
+    FlowNode node;
+    node.id = "root";
+    node.agentId = "worker";
+    node.outputs = {"fields", "meta"};
+    spec.nodes = {node};
+
+    const Flow flow = fixture.submit(spec, {makeAgent("worker")});
+    const auto claimed = fixture.claim("runner");
+    ASSERT_EQ(1u, claimed.size());
+
+    std::map<std::string, CompletionOutput> outputs;
+    outputs["fields"] = {"artifact://jobs/root/fields", "hash-fields", 10};
+    outputs["meta"] = {"artifact://jobs/root/meta", "hash-meta", 5};
+    const CompleteResult result = fixture.scheduler->complete(
+        claimed[0].id, "runner", claimed[0].leaseId, true, "", "",
+        outputs, "");
+    ASSERT_TRUE(result.accepted) << result.reason;
+
+    const auto job = findByNode(fixture.scheduler->listJobs(flow.id), "root");
+    ASSERT_TRUE(job.has_value());
+    EXPECT_EQ("artifact://jobs/root/fields", job->outputs.at("fields"));
+    EXPECT_EQ("hash-meta", job->outputHashes.at("meta"));
+}
+
+TEST(SchedulerTest, RejectsMissingOrUndeclaredNamedOutputs)
+{
+    Fixture fixture;
+    FlowSpec spec;
+    spec.name = "named-required";
+    FlowNode node;
+    node.id = "root";
+    node.agentId = "worker";
+    node.outputs = {"fields"};
+    spec.nodes = {node};
+
+    fixture.submit(spec, {makeAgent("worker")});
+    const auto claimed = fixture.claim("runner");
+    ASSERT_EQ(1u, claimed.size());
+
+    std::map<std::string, CompletionOutput> missing;
+    missing["other"] = {"artifact://jobs/root/other", "h", 1};
+    const CompleteResult undeclared = fixture.scheduler->complete(
+        claimed[0].id, "runner", claimed[0].leaseId, true, "", "",
+        missing, "");
+    EXPECT_FALSE(undeclared.accepted);
+    EXPECT_NE(std::string::npos, undeclared.reason.find("undeclared"));
+
+    std::map<std::string, CompletionOutput> incomplete;
+    const CompleteResult missingDeclared = fixture.scheduler->complete(
+        claimed[0].id, "runner", claimed[0].leaseId, true, "", "",
+        incomplete, "");
+    EXPECT_FALSE(missingDeclared.accepted);
+}
