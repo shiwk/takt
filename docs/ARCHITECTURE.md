@@ -238,8 +238,10 @@ runner thread blocks on a socket.
   artifact storage. Artifact writes are write-once: re-uploading identical
   bytes succeeds, different bytes at the same key return `409`. PUT responses
   include the SHA-256 and size of the stored bytes; a completion that reports
-  them is verified against the stored artifact before it is accepted. Runners
-  upload
+  them is verified against the stored artifact before it is accepted. When
+  `--artifact-retention-seconds` is set, the controller periodically deletes
+  unreferenced artifacts older than the window and stale upload temporaries.
+  Result uploads are bounded by the remaining lease time. Runners upload
   Capsule results through the artifact API and download `artifact://` prompts
   to the configured prompt directory before execution. Docker mode mounts that directory read-only into the container and
   passes the container path to the worker.

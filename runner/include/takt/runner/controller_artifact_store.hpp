@@ -16,6 +16,7 @@ public:
     ControllerArtifactStore(std::string host, std::uint16_t port, int timeoutMs = 10000);
 
     bool put(const capsule::sdk::Artifact& artifact) override;
+    bool put(const capsule::sdk::Artifact& artifact, int timeoutMs) override;
     bool get(const std::string& key, capsule::sdk::Artifact& out) const override;
     bool exists(const std::string& key) const override;
     bool remove(const std::string& key) override;

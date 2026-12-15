@@ -40,9 +40,16 @@ std::string ControllerArtifactStore::pathFor(const std::string& key) const
 
 bool ControllerArtifactStore::put(const capsule::sdk::Artifact& artifact)
 {
+    return put(artifact, timeoutMs_);
+}
+
+bool ControllerArtifactStore::put(const capsule::sdk::Artifact& artifact,
+                                  int timeoutMs)
+{
     if (!safeKey(artifact.key))
         return false;
-    http::HttpClient client(host_, port_, timeoutMs_);
+    const int effectiveTimeout = timeoutMs > 0 ? timeoutMs : timeoutMs_;
+    http::HttpClient client(host_, port_, effectiveTimeout);
     const auto result = client.request("PUT", pathFor(artifact.key), artifact.data);
     return result.ok && result.status == 200;
 }

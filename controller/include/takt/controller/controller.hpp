@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -37,6 +38,9 @@ public:
         // Uploads larger than this are rejected by the HTTP parser. Reports
         // and prompts are small; keep the default bounded.
         std::size_t maxBodyBytes = 8 * 1024 * 1024;
+        // Unreferenced artifacts older than this are deleted by the
+        // background ticker. Zero disables pruning.
+        int artifactRetentionSeconds = 0;
     };
 
     explicit Controller(Config config,
@@ -57,6 +61,11 @@ public:
     agent::Scheduler& scheduler() { return *scheduler_; }
     agent::StateStore& store() { return *store_; }
     agent::AgentRegistry& registry() { return *registry_; }
+
+    // Deletes artifacts that no job reference (result, named output, input or
+    // prompt) points at and that are at least `retention` old. Returns the
+    // number of removed files.
+    std::size_t pruneArtifacts(std::chrono::seconds retention);
 
 private:
     http::Response handle(const http::Request& request);

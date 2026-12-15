@@ -1,5 +1,7 @@
 #include "takt/agent/scheduler.hpp"
 
+#include "takt/agent/task_envelope.hpp"
+
 #include <rapidjson/document.h>
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
@@ -177,10 +179,12 @@ std::vector<Job> Scheduler::claim(const std::string& runnerId, int slots)
         return {};
 
     std::string runnerRuntime;
+    int runnerProtocolVersion = 0;
     std::set<std::string> runnerCapabilities;
     for (const RunnerInfo& runner : store_->listRunners()) {
         if (runner.id == runnerId) {
             runnerRuntime = runner.runtime;
+            runnerProtocolVersion = runner.protocolVersion;
             runnerCapabilities.insert(runner.capabilities.begin(),
                                       runner.capabilities.end());
             break;
@@ -215,6 +219,13 @@ std::vector<Job> Scheduler::claim(const std::string& runnerId, int slots)
             bool hasCapabilities = true;
             for (const std::string& required : job.requiredCapabilities) {
                 if (!runnerCapabilities.count(required)) {
+                    hasCapabilities = false;
+                    break;
+                }
+                // The envelope capability also has a numeric protocol floor,
+                // so a mislabelled old runner cannot receive new contracts.
+                if (required == "task-envelope.v1"
+                    && runnerProtocolVersion < kTaskProtocolVersion) {
                     hasCapabilities = false;
                     break;
                 }

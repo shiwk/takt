@@ -289,3 +289,27 @@ TEST(TaktClientTest, WaitResolvesNamedFlowOutputsRegardlessOfJobOrder)
     EXPECT_EQ("artifact://jobs/validate/result", result.resultUri);
     server.stop();
 }
+
+TEST(TaktClientTest, WaitReadsALegacyFlowWithoutNamedOutputs)
+{
+    HttpServer server(
+        "127.0.0.1", 0,
+        [](const Request&) {
+            return Response{
+                200,
+                "{\"flow\":{\"status\":\"succeeded\",\"spec\":{}},"
+                "\"jobs\":["
+                "{\"status\":\"succeeded\","
+                "\"result_uri\":\"artifact://jobs/legacy/result\"}]}",
+                "application/json",
+                true};
+        });
+    server.start();
+
+    takt::sdk::Client client(configFor(server.port()));
+    const takt::sdk::FlowResult result = client.wait("flow-legacy");
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_TRUE(result.outputs.empty());
+    EXPECT_EQ("artifact://jobs/legacy/result", result.resultUri);
+    server.stop();
+}

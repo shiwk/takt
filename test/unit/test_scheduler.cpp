@@ -814,3 +814,40 @@ TEST(SchedulerTest, RunnerWithoutRequiredCapabilityCannotClaim)
     ASSERT_EQ(1u, claimed.size());
     EXPECT_EQ("root", claimed[0].nodeId);
 }
+
+TEST(SchedulerTest, LegacyInputUriBecomesTheDefaultInput)
+{
+    Fixture fixture;
+    const Flow flow = fixture.submit(twoNodeFlow(), {makeAgent("worker")});
+
+    const auto claimed = fixture.claim("runner");
+    ASSERT_EQ(1u, claimed.size());
+    EXPECT_EQ("fake://ok", claimed[0].inputs.at("input"));
+    EXPECT_TRUE(claimed[0].outputs.empty());
+    EXPECT_TRUE(claimed[0].requiredCapabilities.empty());
+    const auto root = findByNode(fixture.scheduler->listJobs(flow.id), "root");
+    ASSERT_TRUE(root.has_value());
+    EXPECT_EQ(JobStatus::Running, root->status);
+}
+
+TEST(SchedulerTest, OldProtocolRunnerCannotClaimEnvelopeTasks)
+{
+    Fixture fixture;
+    fixture.store->upsertRunner(
+        {"old-runner", 1, "fake", 0, {"task-envelope.v1"}, 0});
+
+    FlowSpec spec;
+    spec.name = "envelope-gated";
+    FlowNode node;
+    node.id = "root";
+    node.agentId = "worker";
+    node.requiredCapabilities = {"task-envelope.v1"};
+    spec.nodes = {node};
+
+    fixture.submit(spec, {makeAgent("worker")});
+    EXPECT_TRUE(fixture.claim("old-runner").empty());
+
+    fixture.store->upsertRunner(
+        {"old-runner", 1, "fake", 1, {"task-envelope.v1"}, 0});
+    ASSERT_EQ(1u, fixture.claim("old-runner").size());
+}

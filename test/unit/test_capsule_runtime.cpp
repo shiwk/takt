@@ -5,6 +5,7 @@
 #include "takt/http/sha256.hpp"
 #include "takt/runner/capsule_runtime.hpp"
 
+#include <chrono>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -107,6 +108,17 @@ public:
     {
         return {};
     }
+};
+
+class TimeoutStore final : public capsule::sdk::MemoryArtifactStore {
+public:
+    bool put(const capsule::sdk::Artifact& artifact, int timeoutMs) override
+    {
+        lastTimeoutMs = timeoutMs;
+        return MemoryArtifactStore::put(artifact);
+    }
+
+    int lastTimeoutMs = -1;
 };
 
 takt::agent::Job makeJob()
@@ -265,4 +277,39 @@ TEST(TaktCapsuleRuntimeTest, EmptyPolicyUsesDefaultBudget)
     EXPECT_EQ(16, capturing->lastSpec.budget.max_steps);
     EXPECT_EQ(300, capturing->lastSpec.budget.max_seconds);
     EXPECT_TRUE(capturing->lastSpec.policy.tools.empty());
+}
+TEST(TaktCapsuleRuntimeTest, BoundsTheResultUploadByTheLeaseDeadline)
+{
+    auto artifacts = std::make_shared<TimeoutStore>();
+    takt::runner::CapsuleRuntime runtime(
+        std::make_shared<EchoRuntime>(), artifacts);
+
+    auto job = makeJob();
+    const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    job.leaseExpiresAtMs = nowMs + 5000;
+    const auto result = runtime.run(
+        takt::agent::taskEnvelopeFromJob(job), []() { return false; });
+
+    ASSERT_TRUE(result.success) << result.error;
+    EXPECT_GT(artifacts->lastTimeoutMs, 0);
+    EXPECT_LE(artifacts->lastTimeoutMs, 5000);
+}
+
+TEST(TaktCapsuleRuntimeTest, AnExpiredDeadlineFailsBeforeUploading)
+{
+    auto artifacts = std::make_shared<TimeoutStore>();
+    takt::runner::CapsuleRuntime runtime(
+        std::make_shared<EchoRuntime>(), artifacts);
+
+    auto job = makeJob();
+    const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    job.leaseExpiresAtMs = nowMs - 1000;
+    const auto result = runtime.run(
+        takt::agent::taskEnvelopeFromJob(job), []() { return false; });
+
+    EXPECT_FALSE(result.success);
+    EXPECT_NE(std::string::npos, result.error.find("deadline"));
+    EXPECT_EQ(-1, artifacts->lastTimeoutMs);
 }

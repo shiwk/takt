@@ -63,7 +63,9 @@ void printUsage()
         << "  --store <memory|sqlite>    state store (default memory)\n"
         << "  --db <path>                SQLite state path\n"
         << "  --artifact-dir <path>      artifact storage root (enables artifact API)\n"
-        << "  --max-body-bytes <n>       request body limit (default 8388608)\n";
+        << "  --max-body-bytes <n>       request body limit (default 8388608)\n"
+        << "  --artifact-retention-seconds <n>\n"
+        << "                             prune unreferenced artifacts after n seconds\n";
 }
 
 } // namespace
@@ -112,6 +114,10 @@ int main(int argc, char** argv)
                 dbPath = next("--db");
             } else if (argument == "--artifact-dir") {
                 config.artifactDir = next("--artifact-dir");
+            } else if (argument == "--artifact-retention-seconds") {
+                config.artifactRetentionSeconds = parseInt(
+                    next("--artifact-retention-seconds"),
+                    "--artifact-retention-seconds");
             } else if (argument == "--max-body-bytes") {
                 const int limit = parseInt(next("--max-body-bytes"), "--max-body-bytes");
                 if (limit < 1)

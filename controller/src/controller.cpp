@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <set>
 #include <stdexcept>
 #include <system_error>
 #include <thread>
@@ -237,7 +238,7 @@ void Controller::start()
     running_.store(true);
 
     if (config_.tickMs > 0) {
-        ticker_ = std::thread([this] {
+        ticker_ = std::thread([this, lastPrune = std::chrono::steady_clock::now()]() mutable {
             while (running_.load()) {
                 for (int slept = 0; slept < config_.tickMs && running_.load(); slept += 10) {
                     const int slice = std::min(10, config_.tickMs - slept);
@@ -246,9 +247,82 @@ void Controller::start()
                 if (!running_.load())
                     break;
                 scheduler_->tick();
+                if (config_.artifactRetentionSeconds > 0) {
+                    const auto now = std::chrono::steady_clock::now();
+                    if (now - lastPrune >= std::chrono::seconds(60)) {
+                        pruneArtifacts(std::chrono::seconds(
+                            config_.artifactRetentionSeconds));
+                        lastPrune = now;
+                    }
+                }
             }
         });
     }
+}
+
+std::size_t Controller::pruneArtifacts(std::chrono::seconds retention)
+{
+    if (config_.artifactDir.empty())
+        return 0;
+    const std::filesystem::path root(config_.artifactDir);
+    std::error_code error;
+    if (!std::filesystem::is_directory(root, error))
+        return 0;
+
+    std::set<std::string> referenced;
+    const auto addReference = [&referenced](const std::string& uri) {
+        static const std::string prefix = "artifact://";
+        if (uri.rfind(prefix, 0) == 0)
+            referenced.insert(uri.substr(prefix.size()));
+    };
+    for (const Job& job : store_->listJobs()) {
+        addReference(job.resultUri);
+        addReference(job.inputUri);
+        addReference(job.promptRef);
+        for (const auto& output : job.outputs)
+            addReference(output.second);
+        for (const auto& input : job.inputs)
+            addReference(input.second);
+    }
+
+    const auto now = std::filesystem::file_time_type::clock::now();
+    std::vector<std::filesystem::path> emptyDirectories;
+    std::size_t removed = 0;
+    for (std::filesystem::recursive_directory_iterator it(root, error), end;
+         it != end; it.increment(error)) {
+        if (error)
+            break;
+        const std::filesystem::path path = it->path();
+        if (it->is_directory()) {
+            emptyDirectories.push_back(path);
+            continue;
+        }
+        if (!it->is_regular_file())
+            continue;
+        const std::string key = std::filesystem::relative(path, root).generic_string();
+        if (referenced.count(key))
+            continue;
+
+        const auto age = now - it->last_write_time();
+        const bool temporary =
+            path.filename().string().find(".tmp.") != std::string::npos;
+        if (!temporary && age < retention)
+            continue;
+        if (std::filesystem::remove(path, error))
+            ++removed;
+        error.clear();
+    }
+
+    std::sort(emptyDirectories.begin(), emptyDirectories.end(),
+              [](const std::filesystem::path& left,
+                 const std::filesystem::path& right) {
+                  return left.string().size() > right.string().size();
+              });
+    for (const auto& directory : emptyDirectories) {
+        std::error_code ignored;
+        std::filesystem::remove(directory, ignored);
+    }
+    return removed;
 }
 
 void Controller::stop()

@@ -6,7 +6,9 @@
 #include <boost/asio/write.hpp>
 #include <rapidjson/document.h>
 
+#include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <optional>
 #include <string>
@@ -33,9 +35,10 @@ protected:
         config.tickMs = 0;
         config.maxAttempts = 2;
         config.retryBackoffMs = 10;
-        config.artifactDir = "/tmp/takt_http_artifacts_"
+        artifactDir_ = "/tmp/takt_http_artifacts_"
             + std::to_string(static_cast<long long>(getpid()));
-        std::filesystem::remove_all(config.artifactDir);
+        config.artifactDir = artifactDir_;
+        std::filesystem::remove_all(artifactDir_);
 
         clock_ = std::make_shared<agent::ManualClock>(1700000000000LL);
         controller_ = std::make_unique<controller::Controller>(config, clock_);
@@ -47,8 +50,7 @@ protected:
     {
         if (controller_)
             controller_->stop();
-        std::filesystem::remove_all("/tmp/takt_http_artifacts_"
-            + std::to_string(static_cast<long long>(getpid())));
+        std::filesystem::remove_all(artifactDir_);
     }
 
     std::string flowBody() const
@@ -125,6 +127,7 @@ protected:
         EXPECT_EQ(200, result.status) << result.body;
     }
 
+    std::string artifactDir_;
     std::shared_ptr<agent::ManualClock> clock_;
     std::unique_ptr<controller::Controller> controller_;
     std::unique_ptr<http::HttpClient> client_;
@@ -211,6 +214,28 @@ TEST_F(HttpTest, CompletionVerifiesReportedArtifactIntegrity)
               "\"result_size\":3}");
     ASSERT_TRUE(accepted.ok) << accepted.error;
     EXPECT_EQ(200, accepted.status) << accepted.body;
+}
+
+TEST_F(HttpTest, PrunesOnlyUnreferencedArtifacts)
+{
+    ASSERT_TRUE(client_->request("PUT", "/v1/artifacts/jobs/keep", "keep").ok);
+    ASSERT_TRUE(client_->request("PUT", "/v1/artifacts/jobs/drop", "drop").ok);
+
+    agent::Job job;
+    job.id = "job-keep";
+    job.flowId = "flow-keep";
+    job.resultUri = "artifact://jobs/keep";
+    controller_->store().createJob(job);
+
+    {
+        std::ofstream temporary(artifactDir_ + "/staged.tmp.123");
+        temporary << "partial";
+    }
+
+    EXPECT_GE(controller_->pruneArtifacts(std::chrono::seconds(0)), 2u);
+    EXPECT_TRUE(client_->get("/v1/artifacts/jobs/keep").ok);
+    EXPECT_EQ(404, client_->get("/v1/artifacts/jobs/drop").status);
+    EXPECT_FALSE(std::filesystem::exists(artifactDir_ + "/staged.tmp.123"));
 }
 
 TEST_F(HttpTest, SlowPartialRequestDoesNotBlockOtherClients)
@@ -379,6 +404,27 @@ TEST_F(HttpTest, CancelIsIdempotentlyRejectedAfterTheFlowEnds)
     result = client_->post("/v1/flows/" + flowId + "/cancel", "{}");
     ASSERT_TRUE(result.ok) << result.error;
     EXPECT_EQ(409, result.status) << result.body;
+}
+
+TEST_F(HttpTest, RunnerRegistrationRecordsProtocolAndCapabilities)
+{
+    const auto registered = client_->post(
+        "/v1/runners/register",
+        "{\"id\":\"r-v1\",\"slots\":1,\"runtime\":\"fake\","
+        "\"protocol_version\":1,"
+        "\"capabilities\":[\"task-envelope.v1\",\"docker\"]}");
+    ASSERT_TRUE(registered.ok) << registered.error;
+    EXPECT_EQ(200, registered.status) << registered.body;
+
+    const auto listed = client_->get("/v1/runners");
+    ASSERT_TRUE(listed.ok) << listed.error;
+    const auto document = agent::parseJsonObject(listed.body);
+    const auto& runners = document["runners"];
+    ASSERT_EQ(1u, runners.Size());
+    EXPECT_EQ(1, runners[0]["protocol_version"].GetInt());
+    ASSERT_EQ(2u, runners[0]["capabilities"].Size());
+    EXPECT_STREQ("task-envelope.v1", runners[0]["capabilities"][0].GetString());
+    EXPECT_STREQ("docker", runners[0]["capabilities"][1].GetString());
 }
 
 TEST_F(HttpTest, ListsRunnersAndAgents)

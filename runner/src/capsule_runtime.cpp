@@ -1,5 +1,8 @@
 #include "takt/runner/capsule_runtime.hpp"
 
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -87,7 +90,21 @@ RuntimeResult CapsuleRuntime::run(const agent::TaskEnvelope& envelope,
         artifact.content_type = "application/json";
         artifact.metadata_json = "{}";
         artifact.data = result.output_json.empty() ? "{}" : result.output_json;
-        if (!artifacts_->put(artifact))
+
+        // The upload must finish before the lease deadline. A result that
+        // cannot be stored in time is not a success, because the controller
+        // would reject or reclaim the attempt anyway.
+        int transferTimeoutMs = 0;
+        if (envelope.deadlineAtMs > 0) {
+            const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            const std::int64_t remaining = envelope.deadlineAtMs - nowMs;
+            if (remaining <= 0)
+                return {false, {}, "deadline exceeded before artifact upload"};
+            transferTimeoutMs = static_cast<int>(
+                std::min<std::int64_t>(remaining, 60'000));
+        }
+        if (!artifacts_->put(artifact, transferTimeoutMs))
             return {false, {}, "cannot store capsule result artifact"};
         return {true, "artifact://" + key,
                 http::sha256Hex(artifact.data),
