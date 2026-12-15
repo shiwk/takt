@@ -7,6 +7,8 @@
 #include <string>
 #include <thread>
 #include <unistd.h>
+#include <fstream>
+#include <iterator>
 
 #include "takt/client.hpp"
 #include "takt/controller/controller.hpp"
@@ -35,6 +37,8 @@ public:
 
         http::HttpClient client("127.0.0.1", port_);
         if (job.nodeId == "extract") {
+            if (job.inputHashes.find("source") == job.inputHashes.end())
+                return {false, {}, "source input hash was not resolved"};
             const std::string key = job.flowId + "/" + job.jobId + "/result";
             const auto put = client.request(
                 "PUT", "/v1/artifacts/" + key, extracted);
@@ -48,13 +52,23 @@ public:
             if (input == job.inputs.end())
                 return {false, {}, "named input 'fields' was not resolved"};
 
-            const std::string key = sdk::Client::artifactKey(input->second);
-            if (key.empty())
-                return {false, {}, "input is not an artifact uri"};
-            const auto stored = client.get("/v1/artifacts/" + key);
-            if (!stored.ok)
-                return {false, {}, "cannot read predecessor output"};
-            if (stored.body != extracted)
+            std::string body;
+            if (input->second.rfind("file://", 0) == 0) {
+                std::ifstream in(input->second.substr(7), std::ios::binary);
+                if (!in)
+                    return {false, {}, "cannot read materialized input"};
+                body.assign((std::istreambuf_iterator<char>(in)),
+                            std::istreambuf_iterator<char>());
+            } else {
+                const std::string key = sdk::Client::artifactKey(input->second);
+                if (key.empty())
+                    return {false, {}, "input is not an artifact uri"};
+                const auto stored = client.get("/v1/artifacts/" + key);
+                if (!stored.ok)
+                    return {false, {}, "cannot read predecessor output"};
+                body = stored.body;
+            }
+            if (body != extracted)
                 return {false, {}, "predecessor output bytes do not match"};
             validated_.store(true);
 
@@ -136,6 +150,9 @@ TEST_F(SdkDagTest, ASecondNodeReadsTheFirstNodesAdoptedOutput)
     config.pollMs = 10;
     config.flowTimeoutSeconds = 15;
     sdk::Client client(config);
+    const sdk::HttpResult uploaded =
+        client.putArtifact("inputs/document-a", "{\"document\":\"a\"}");
+    ASSERT_TRUE(uploaded.ok) << uploaded.error;
 
     sdk::FlowSpec spec;
     spec.name = "document-validation";

@@ -30,6 +30,7 @@
 #include "takt/agent/json.hpp"
 #include "takt/agent/types.hpp"
 #include "takt/http/http.hpp"
+#include "takt/http/sha256.hpp"
 
 namespace takt::runner {
 namespace {
@@ -70,7 +71,9 @@ bool resolvePromptArtifact(const Runner::Config& config,
                            const agent::Job& job,
                            agent::Job& resolved,
                            std::string& temporaryPath,
-                           std::string& error)
+                           std::string& error,
+                           std::map<std::string, std::pair<std::string, std::string>>&
+                               materialized)
 {
     resolved = job;
     temporaryPath.clear();
@@ -115,6 +118,8 @@ bool resolvePromptArtifact(const Runner::Config& config,
         return false;
     }
     temporaryPath = buffer.data();
+    materialized[job.promptRef] =
+        {temporaryPath, http::sha256Hex(result.body)};
 
     std::size_t written = 0;
     while (written < result.body.size()) {
@@ -142,6 +147,102 @@ bool resolvePromptArtifact(const Runner::Config& config,
         resolved.promptRef = "file://" + base + "/" + name;
     } else {
         resolved.promptRef = "file://" + temporaryPath;
+    }
+    return true;
+}
+
+std::string containerPath(const Runner::Config& config,
+                         const std::string& hostPath)
+{
+    if (config.promptContainerDir.empty() || config.promptHostDir.empty())
+        return "file://" + hostPath;
+    std::error_code ignored;
+    const auto relative = std::filesystem::path(hostPath).lexically_relative(
+        std::filesystem::path(config.promptHostDir));
+    std::string base = config.promptContainerDir;
+    while (!base.empty() && base.back() == '/')
+        base.pop_back();
+    return "file://" + base + "/" + relative.generic_string();
+}
+
+// Downloads every artifact:// input, verifies its digest when the controller
+// supplied one, and rewrites the URI to a task-readable file path.
+bool materializeInputs(
+    const Runner::Config& config,
+    agent::Job& resolved,
+    const std::string& jobId,
+    std::map<std::string, std::pair<std::string, std::string>>& materialized,
+    std::string& inputDirectory,
+    std::string& error)
+{
+    if (resolved.inputs.empty())
+        return true;
+
+    std::error_code filesystemError;
+    std::filesystem::path root;
+    if (!config.promptHostDir.empty()) {
+        root = std::filesystem::path(config.promptHostDir);
+    } else {
+        root = std::filesystem::temp_directory_path(filesystemError);
+        if (filesystemError) {
+            error = "cannot find input directory";
+            return false;
+        }
+    }
+    inputDirectory = (root / ("takt-inputs-" + jobId)).string();
+    std::filesystem::create_directories(inputDirectory, filesystemError);
+    if (filesystemError) {
+        error = "cannot create input directory";
+        return false;
+    }
+
+    http::HttpClient client(config.host, config.port, 10000);
+    std::size_t index = 0;
+    for (auto& input : resolved.inputs) {
+        const std::string& name = input.first;
+        const std::string& uri = input.second;
+        if (uri.rfind("artifact://", 0) != 0)
+            continue;
+
+        auto known = materialized.find(uri);
+        std::string path;
+        std::string digest;
+        if (known != materialized.end()) {
+            path = known->second.first;
+            digest = known->second.second;
+        } else {
+            std::string key;
+            if (!artifactKey(uri, key)) {
+                error = "invalid input artifact uri for " + name;
+                return false;
+            }
+            const auto result = client.get("/v1/artifacts/" + key);
+            if (!result.ok || result.status != 200) {
+                error = "cannot download input artifact for " + name;
+                return false;
+            }
+            path = (std::filesystem::path(inputDirectory)
+                / ("input-" + std::to_string(index++))).string();
+            std::ofstream output(path, std::ios::binary | std::ios::trunc);
+            output.write(result.body.data(),
+                         static_cast<std::streamsize>(result.body.size()));
+            if (!output) {
+                error = "cannot write input artifact for " + name;
+                return false;
+            }
+            ::chmod(path.c_str(), 0644);
+            digest = http::sha256Hex(result.body);
+            materialized[uri] = {path, digest};
+        }
+
+        const auto expected = resolved.inputHashes.find(name);
+        if (expected != resolved.inputHashes.end() && !expected->second.empty()
+            && expected->second != digest) {
+            error = "input hash mismatch for " + name;
+            return false;
+        }
+        input.second = config.promptContainerDir.empty()
+            ? "file://" + path : containerPath(config, path);
     }
     return true;
 }
@@ -174,11 +275,17 @@ public:
         worker_ = std::thread([self]() {
             agent::Job resolved;
             std::string temporaryPrompt;
+            std::string inputDirectory;
             std::string resolveError;
             RuntimeResult result;
+            std::map<std::string, std::pair<std::string, std::string>>
+                materialized;
             if (!resolvePromptArtifact(
                     self->config_, self->job_, resolved, temporaryPrompt,
-                    resolveError)) {
+                    resolveError, materialized)
+                || !materializeInputs(
+                    self->config_, resolved, self->job_.id, materialized,
+                    inputDirectory, resolveError)) {
                 result.error = resolveError;
             } else {
                 try {
@@ -197,6 +304,10 @@ public:
             if (!temporaryPrompt.empty()) {
                 std::error_code ignored;
                 std::filesystem::remove(temporaryPrompt, ignored);
+            }
+            if (!inputDirectory.empty()) {
+                std::error_code ignored;
+                std::filesystem::remove_all(inputDirectory, ignored);
             }
             asio::post(self->io_, [self, result]() {
                 self->onRuntimeDone(result);

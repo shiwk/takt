@@ -185,4 +185,61 @@ TEST_F(ArtifactIntegrationTest, MaterializesArtifactPromptBeforeRuntime)
     EXPECT_EQ(0u, runtime->lastPromptRef.rfind("file:///takt-input/", 0));
 }
 
+TEST_F(ArtifactIntegrationTest, RejectsAnInputWhoseDigestDoesNotMatch)
+{
+    runner::ControllerArtifactStore store("127.0.0.1", controller_->port());
+    capsule::sdk::Artifact artifact;
+    artifact.key = "inputs/data.json";
+    artifact.content_type = "application/json";
+    artifact.data = "DATA";
+    ASSERT_TRUE(store.put(artifact));
+
+    const std::string promptDir = artifactDir_ + "/prompts";
+    auto probe = std::make_shared<runner::ConcurrencyProbe>();
+    runner::Runner::Config config;
+    config.id = "digest-runner";
+    config.host = "127.0.0.1";
+    config.port = controller_->port();
+    config.slots = 1;
+    config.leaseSeconds = 2;
+    config.pollMs = 10;
+    config.runtime = "fake";
+    config.promptHostDir = promptDir;
+    runner_ = std::make_unique<runner::Runner>(
+        config, std::make_shared<runner::FakeRuntime>(probe));
+    runner_->start();
+
+    agent::AgentSpec agent;
+    agent.id = "worker";
+    agent.runtime = "fake";
+    agent.model = "model";
+
+    agent::FlowNode node;
+    node.id = "root";
+    node.agentId = "worker";
+    node.inputs["source"] = agent::FlowInputRef{
+        "artifact://inputs/data.json", "", "", "wrong-digest"};
+
+    agent::FlowSpec spec;
+    spec.name = "digest-mismatch";
+    spec.nodes = {node};
+
+    const auto submitted = client_->post(
+        "/v1/flows",
+        "{\"flow\":" + agent::toJson(spec)
+            + ",\"agents\":[" + agent::toJson(agent) + "]}");
+    ASSERT_EQ(201, submitted.status) << submitted.body;
+    const std::string flowId =
+        agent::parseJsonObject(submitted.body)["id"].GetString();
+
+    ASSERT_TRUE(waitFor([this, &flowId] {
+        return flowStatus(flowId) == "failed";
+    })) << flowStatus(flowId);
+    EXPECT_EQ(0, probe->maxActive());
+
+    const auto flow = client_->get("/v1/flows/" + flowId);
+    ASSERT_TRUE(flow.ok) << flow.error;
+    EXPECT_NE(std::string::npos, flow.body.find("input hash mismatch"));
+}
+
 } // namespace
