@@ -141,6 +141,40 @@ takt::agent::Job makeJob()
     return job;
 }
 
+class MultiOutputRuntime final : public capsule::sdk::AgentRuntime {
+public:
+    capsule::sdk::AgentResult run(const capsule::sdk::AgentSpec&,
+                                  const capsule::sdk::AgentTask&,
+                                  capsule::sdk::AgentContext&) override
+    {
+        capsule::sdk::AgentResult result;
+        result.ok = true;
+        result.output_json = "{\"fields\":{\"revenue\":1},\"meta\":\"ok\"}";
+        return result;
+    }
+};
+
+TEST(TaktCapsuleRuntimeTest, StoresOneArtifactPerDeclaredOutput)
+{
+    auto artifacts = std::make_shared<capsule::sdk::MemoryArtifactStore>();
+    takt::runner::CapsuleRuntime runtime(
+        std::make_shared<MultiOutputRuntime>(), artifacts);
+    takt::agent::TaskEnvelope task =
+        takt::agent::taskEnvelopeFromJob(makeJob());
+    task.outputs = {"fields", "meta"};
+
+    const auto result = runtime.run(task, []() { return false; });
+    ASSERT_TRUE(result.success) << result.error;
+    ASSERT_EQ(2u, result.outputs.size());
+    EXPECT_EQ("artifact://jobs/job-1/fields.json",
+              result.outputs.at("fields").uri);
+    EXPECT_EQ("artifact://jobs/job-1/meta.json", result.outputs.at("meta").uri);
+    EXPECT_EQ(result.outputs.at("fields").sha256,
+              takt::http::sha256Hex("{\"revenue\":1}"));
+    EXPECT_TRUE(artifacts->exists("jobs/job-1/fields.json"));
+    EXPECT_TRUE(artifacts->exists("jobs/job-1/meta.json"));
+}
+
 } // namespace
 
 TEST(TaktCapsuleRuntimeTest, MapsJobAndStoresResultArtifact)

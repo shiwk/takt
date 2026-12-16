@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
@@ -34,10 +35,18 @@ struct RuntimeResult {
     {
     }
 
+    struct Output {
+        std::string uri;
+        std::string sha256;
+        std::int64_t size = -1;
+    };
+
     bool success = false;
     std::string resultUri;
     std::string sha256;
     std::int64_t size = -1;
+    // Named outputs, when the adapter produced one artifact per output.
+    std::map<std::string, Output> outputs;
     std::string error;
 };
 

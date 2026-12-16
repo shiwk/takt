@@ -67,6 +67,18 @@ bool artifactKey(const std::string& uri, std::string& key)
         && key.find('\\') == std::string::npos;
 }
 
+int downloadTimeoutMs(const agent::Job& job, int fallbackMs)
+{
+    if (job.leaseExpiresAtMs <= 0)
+        return fallbackMs;
+    const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    const long long remaining = job.leaseExpiresAtMs - nowMs;
+    if (remaining <= 0)
+        return 0;
+    return static_cast<int>(std::min<long long>(fallbackMs, remaining));
+}
+
 bool resolvePromptArtifact(const Runner::Config& config,
                            const agent::Job& job,
                            agent::Job& resolved,
@@ -85,7 +97,12 @@ bool resolvePromptArtifact(const Runner::Config& config,
         error = "invalid prompt artifact uri";
         return false;
     }
-    http::HttpClient client(config.host, config.port, 10000);
+    const int timeoutMs = downloadTimeoutMs(job, 10000);
+    if (timeoutMs <= 0) {
+        error = "lease deadline exceeded before prompt download";
+        return false;
+    }
+    http::HttpClient client(config.host, config.port, timeoutMs);
     const auto result = client.get("/v1/artifacts/" + key);
     if (!result.ok || result.status != 200) {
         error = result.error.empty()
@@ -196,7 +213,12 @@ bool materializeInputs(
         return false;
     }
 
-    http::HttpClient client(config.host, config.port, 10000);
+    const int timeoutMs = downloadTimeoutMs(resolved, 10000);
+    if (timeoutMs <= 0) {
+        error = "lease deadline exceeded before input download";
+        return false;
+    }
+    http::HttpClient client(config.host, config.port, timeoutMs);
     std::size_t index = 0;
     for (auto& input : resolved.inputs) {
         const std::string& name = input.first;
@@ -245,6 +267,19 @@ bool materializeInputs(
             ? "file://" + path : containerPath(config, path);
     }
     return true;
+}
+
+std::string outputsJson(const RuntimeResult& result)
+{
+    std::string body;
+    for (const auto& entry : result.outputs) {
+        if (!body.empty())
+            body += ',';
+        body += quote(entry.first) + ":{\"uri\":" + quote(entry.second.uri)
+            + ",\"sha256\":" + quote(entry.second.sha256)
+            + ",\"size\":" + std::to_string(entry.second.size) + "}";
+    }
+    return body;
 }
 
 class JobSession : public std::enable_shared_from_this<JobSession> {
@@ -398,6 +433,7 @@ private:
             + ",\"result_uri\":" + quote(result.resultUri)
             + ",\"result_sha256\":" + quote(result.sha256)
             + ",\"result_size\":" + std::to_string(result.size)
+            + ",\"outputs\":{" + outputsJson(result) + "}"
             + ",\"error\":" + quote(result.error) + "}";
         sendComplete(body, 0);
     }

@@ -1,11 +1,16 @@
 #include "takt/runner/capsule_runtime.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <utility>
+
+#include <rapidjson/document.h>
+#include <rapidjson/stringbuffer.h>
+#include <rapidjson/writer.h>
 
 #include "takt/agent/json.hpp"
 #include "takt/http/sha256.hpp"
@@ -81,6 +86,71 @@ RuntimeResult CapsuleRuntime::run(const agent::TaskEnvelope& envelope,
         return {false, {},
                 result.error.empty() ? "capsule runtime failed" : result.error};
 
+    int transferTimeoutMs = 0;
+    if (envelope.deadlineAtMs > 0) {
+        const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        const std::int64_t remaining = envelope.deadlineAtMs - nowMs;
+        if (remaining <= 0)
+            return {false, {}, "deadline exceeded before artifact upload"};
+        transferTimeoutMs = static_cast<int>(
+            std::min<std::int64_t>(remaining, 60'000));
+    }
+
+    auto outputBase = [&envelope]() {
+        return envelope.leaseId.empty()
+            ? "jobs/" + envelope.jobId
+            : "jobs/" + envelope.jobId + "/" + envelope.leaseId;
+    };
+
+    // A worker may return one value per declared output as a JSON object.
+    // Otherwise keep the legacy single-result contract.
+    if (!envelope.outputs.empty() && artifacts_) {
+        rapidjson::Document document;
+        document.Parse(result.output_json.c_str());
+        bool complete = document.IsObject();
+        if (complete) {
+            for (const std::string& name : envelope.outputs) {
+                if (!document.HasMember(name.c_str())) {
+                    complete = false;
+                    break;
+                }
+            }
+        }
+        if (complete) {
+            RuntimeResult named;
+            named.success = true;
+            for (const std::string& name : envelope.outputs) {
+                rapidjson::StringBuffer buffer;
+                rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+                document[name.c_str()].Accept(writer);
+                capsule::sdk::Artifact artifact;
+                std::string safe;
+                for (char c : name) {
+                    safe.push_back((std::isalnum(static_cast<unsigned char>(c))
+                                    || c == '_' || c == '-' || c == '.') ? c : '_');
+                }
+                artifact.key = outputBase() + "/" + safe + ".json";
+                artifact.content_type = "application/json";
+                artifact.metadata_json = "{}";
+                artifact.data.assign(buffer.GetString(), buffer.GetSize());
+                if (!artifacts_->put(artifact, transferTimeoutMs))
+                    return {false, {}, "cannot store capsule output artifact"};
+                RuntimeResult::Output output;
+                output.uri = "artifact://" + artifact.key;
+                output.sha256 = http::sha256Hex(artifact.data);
+                output.size = static_cast<std::int64_t>(artifact.data.size());
+                named.outputs.emplace(name, output);
+                if (named.resultUri.empty()) {
+                    named.resultUri = output.uri;
+                    named.sha256 = output.sha256;
+                    named.size = output.size;
+                }
+            }
+            return named;
+        }
+    }
+
     const std::string key = envelope.leaseId.empty()
         ? "jobs/" + envelope.jobId + "/result.json"
         : "jobs/" + envelope.jobId + "/" + envelope.leaseId + "/result.json";
@@ -91,19 +161,6 @@ RuntimeResult CapsuleRuntime::run(const agent::TaskEnvelope& envelope,
         artifact.metadata_json = "{}";
         artifact.data = result.output_json.empty() ? "{}" : result.output_json;
 
-        // The upload must finish before the lease deadline. A result that
-        // cannot be stored in time is not a success, because the controller
-        // would reject or reclaim the attempt anyway.
-        int transferTimeoutMs = 0;
-        if (envelope.deadlineAtMs > 0) {
-            const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::system_clock::now().time_since_epoch()).count();
-            const std::int64_t remaining = envelope.deadlineAtMs - nowMs;
-            if (remaining <= 0)
-                return {false, {}, "deadline exceeded before artifact upload"};
-            transferTimeoutMs = static_cast<int>(
-                std::min<std::int64_t>(remaining, 60'000));
-        }
         if (!artifacts_->put(artifact, transferTimeoutMs))
             return {false, {}, "cannot store capsule result artifact"};
         return {true, "artifact://" + key,
