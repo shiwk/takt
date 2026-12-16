@@ -719,7 +719,7 @@ TEST(SchedulerTest, BackfillsAdoptedOutputsForALegacyCompletion)
     // map. Reconcile adopts its result URI under the declared names.
     ASSERT_TRUE(fixture.store->tryCompleteJob(
         claimed[0].id, "runner", claimed[0].leaseId, true,
-        "artifact://jobs/root/result", {}, "", 1700000000100));
+        "artifact://jobs/root/result", {}, {}, "", "", 1700000000100));
     fixture.scheduler->tick();
 
     const auto jobs = fixture.scheduler->listJobs(flow.id);
@@ -759,7 +759,7 @@ TEST(SchedulerTest, LeavesADependentUnclaimedWhileItsInputIsMissing)
     // Corrupted state: success without a result URI and without outputs.
     ASSERT_TRUE(fixture.store->tryCompleteJob(
         claimed[0].id, "runner", claimed[0].leaseId, true,
-        "", {}, "", 1700000000100));
+        "", {}, {}, "", "", 1700000000100));
     fixture.scheduler->tick();
 
     EXPECT_TRUE(fixture.claim("runner").empty());
@@ -1018,4 +1018,93 @@ TEST(SchedulerTest, EnforcesDeclaredIsolationPolicy)
          {"task-envelope.v1", "sandbox:read-only", "sandbox:workspace-write",
           "network:none"}, 0});
     ASSERT_EQ(1u, fixture.claim("restricted-runner").size());
+}
+
+TEST(SchedulerTest, RejectsLegacyCompletionForMultipleDeclaredOutputs)
+{
+    Fixture fixture;
+    FlowSpec spec;
+    spec.name = "split";
+    FlowNode node;
+    node.id = "split";
+    node.agentId = "worker";
+    node.outputs = {"alpha", "beta"};
+    spec.nodes = {node};
+
+    fixture.submit(spec, {makeAgent("worker")});
+    const auto claimed = fixture.claim("runner");
+    ASSERT_EQ(1u, claimed.size());
+    EXPECT_EQ(2u, claimed[0].declaredOutputs.size());
+
+    const CompleteResult legacy = fixture.scheduler->complete(
+        claimed[0].id, "runner", claimed[0].leaseId, true,
+        "artifact://jobs/split/result", "hash", "");
+    EXPECT_FALSE(legacy.accepted);
+    EXPECT_NE(std::string::npos, legacy.reason.find("named outputs"));
+
+    std::map<std::string, CompletionOutput> outputs;
+    outputs["alpha"] = {"artifact://jobs/split/alpha", "hash-a", 2};
+    outputs["beta"] = {"artifact://jobs/split/beta", "hash-b", 2};
+    const CompleteResult named = fixture.scheduler->complete(
+        claimed[0].id, "runner", claimed[0].leaseId, true, "", "", outputs, "");
+    ASSERT_TRUE(named.accepted) << named.reason;
+}
+
+TEST(SchedulerTest, ReplayingChangedNamedOutputReturnsConflict)
+{
+    Fixture fixture;
+    FlowSpec spec;
+    spec.name = "single-named";
+    FlowNode node;
+    node.id = "single";
+    node.agentId = "worker";
+    node.outputs = {"report"};
+    spec.nodes = {node};
+
+    fixture.submit(spec, {makeAgent("worker")});
+    const auto claimed = fixture.claim("runner");
+    ASSERT_EQ(1u, claimed.size());
+
+    std::map<std::string, CompletionOutput> first;
+    first["report"] = {"artifact://jobs/single/a", "hash-a", 10};
+    ASSERT_TRUE(fixture.scheduler->complete(
+        claimed[0].id, "runner", claimed[0].leaseId, true, "", "", first, "").accepted);
+
+    const CompleteResult same = fixture.scheduler->complete(
+        claimed[0].id, "runner", claimed[0].leaseId, true, "", "", first, "");
+    EXPECT_TRUE(same.accepted);
+
+    std::map<std::string, CompletionOutput> changed;
+    changed["report"] = {"artifact://jobs/single/b", "hash-b", 12};
+    const CompleteResult conflict = fixture.scheduler->complete(
+        claimed[0].id, "runner", claimed[0].leaseId, true, "", "", changed, "");
+    EXPECT_FALSE(conflict.accepted);
+    EXPECT_NE(std::string::npos, conflict.reason.find("conflict"));
+}
+
+TEST(SchedulerTest, RejectedSubmitDoesNotChangeTheRegistry)
+{
+    Fixture fixture;
+    FlowSpec spec;
+    spec.name = "registry";
+    FlowNode node;
+    node.id = "root";
+    node.agentId = "shared";
+    spec.nodes = {node};
+
+    AgentSpec first = makeAgent("shared", "fake", "first");
+    const Flow original = fixture.submit(spec, {first}, "key-1");
+
+    AgentSpec second = makeAgent("shared", "fake", "second");
+    EXPECT_THROW(fixture.submit(spec, {second}, "key-1"), std::invalid_argument);
+    EXPECT_THROW(fixture.submit(FlowSpec{}, {second}, "bad-key"), std::invalid_argument);
+    ASSERT_TRUE(fixture.registry->get("shared").has_value());
+    EXPECT_EQ("first", fixture.registry->get("shared")->model);
+
+    const Flow next = fixture.submit(spec, {second}, "key-2");
+    EXPECT_FALSE(next.id.empty());
+    EXPECT_EQ("second", fixture.registry->get("shared")->model);
+    const auto originalJobs = fixture.scheduler->listJobs(original.id);
+    ASSERT_FALSE(originalJobs.empty());
+    EXPECT_EQ("first", originalJobs[0].model);
 }

@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <thread>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -11,7 +12,9 @@
 #include <thread>
 #include <unistd.h>
 
+#include "capsule/agent.hpp"
 #include "takt/agent/json.hpp"
+#include "takt/runner/capsule_runtime.hpp"
 #include "takt/controller/controller.hpp"
 #include "takt/http/http.hpp"
 #include "takt/runner/controller_artifact_store.hpp"
@@ -55,6 +58,21 @@ public:
 private:
     std::string hostDir_;
     std::string containerDir_;
+};
+
+class SlowRuntime final : public capsule::sdk::AgentRuntime {
+public:
+    capsule::sdk::AgentResult run(const capsule::sdk::AgentSpec&,
+                                  const capsule::sdk::AgentTask&,
+                                  capsule::sdk::AgentContext& context) override
+    {
+        for (int i = 0; i < 25 && !context.isCancelled(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        capsule::sdk::AgentResult result;
+        result.ok = true;
+        result.output_json = "{\"output\":\"slow-done\"}";
+        return result;
+    }
 };
 
 class ArtifactIntegrationTest : public ::testing::Test {
@@ -240,6 +258,63 @@ TEST_F(ArtifactIntegrationTest, RejectsAnInputWhoseDigestDoesNotMatch)
     const auto flow = client_->get("/v1/flows/" + flowId);
     ASSERT_TRUE(flow.ok) << flow.error;
     EXPECT_NE(std::string::npos, flow.body.find("input hash mismatch"));
+}
+
+TEST_F(ArtifactIntegrationTest, SlowJobRenewsLeaseAndUsesWorkBudget)
+{
+    controller_->stop();
+    artifactDir_ = "/tmp/takt_artifact_renew_"
+        + std::to_string(static_cast<long long>(getpid()));
+    std::filesystem::remove_all(artifactDir_);
+    controller::Controller::Config config;
+    config.port = 0;
+    config.leaseSeconds = 1;
+    config.tickMs = 20;
+    config.artifactDir = artifactDir_;
+    controller_ = std::make_unique<controller::Controller>(config);
+    controller_->start();
+    client_ = std::make_unique<http::HttpClient>("127.0.0.1", controller_->port());
+
+    auto artifacts = std::make_shared<runner::ControllerArtifactStore>(
+        "127.0.0.1", controller_->port());
+    auto runtime = std::make_shared<runner::CapsuleRuntime>(
+        std::make_shared<SlowRuntime>(), artifacts);
+
+    runner::Runner::Config runnerConfig;
+    runnerConfig.id = "slow-runner";
+    runnerConfig.host = "127.0.0.1";
+    runnerConfig.port = controller_->port();
+    runnerConfig.slots = 1;
+    runnerConfig.leaseSeconds = 1;
+    runnerConfig.pollMs = 10;
+    runnerConfig.runtime = "capsule";
+    runner_ = std::make_unique<runner::Runner>(runnerConfig, runtime);
+    runner_->start();
+
+    agent::AgentSpec agent;
+    agent.id = "worker";
+    agent.runtime = "capsule";
+    agent.model = "model";
+    agent.policy.wallSeconds = 9;
+
+    agent::FlowNode node;
+    node.id = "slow";
+    node.agentId = "worker";
+    agent::FlowSpec spec;
+    spec.name = "slow";
+    spec.nodes = {node};
+
+    const auto submitted = client_->post(
+        "/v1/flows",
+        "{\"flow\":" + agent::toJson(spec)
+            + ",\"agents\":[" + agent::toJson(agent) + "]}");
+    ASSERT_EQ(201, submitted.status) << submitted.body;
+    const std::string flowId =
+        agent::parseJsonObject(submitted.body)["id"].GetString();
+
+    ASSERT_TRUE(waitFor([this, &flowId] {
+        return flowStatus(flowId) == "succeeded";
+    }, 12000)) << flowStatus(flowId);
 }
 
 } // namespace

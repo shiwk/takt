@@ -28,7 +28,7 @@ The current implementation is a working, hermetic prototype:
   (`-DTAKT_WITH_CAPSULE=ON -DTAKT_CAPSULE_DIR=/path/to/capsule`).
 - A standalone C++ client SDK under `sdk/` for submitting flows, waiting for
   results and transferring artifacts.
-- 97 hermetic tests by default; 109 with SQLite, 117 with Capsule, and 130 with
+- 101 hermetic tests by default; 113 with SQLite, 123 with Capsule, and 135 with
   both, covering contracts, scheduling, named flow inputs/outputs, async HTTP,
   runner concurrency, registration/lease recovery, wall-clock termination,
   two-runner failover, store recovery, task envelopes and the Capsule bridge.

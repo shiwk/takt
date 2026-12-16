@@ -200,6 +200,8 @@ bool InMemoryStore::tryCompleteJob(const std::string& jobId,
                                    bool success,
                                    const std::string& resultUri,
                                    const std::map<std::string, std::string>& outputs,
+                                   const std::map<std::string, std::string>& outputHashes,
+                                   const std::string& completionDigest,
                                    const std::string& error,
                                    Timestamp nowMs)
 {
@@ -223,6 +225,8 @@ bool InMemoryStore::tryCompleteJob(const std::string& jobId,
     job.status = success ? JobStatus::Succeeded : JobStatus::Failed;
     job.resultUri = success ? resultUri : std::string{};
     job.outputs = success ? outputs : std::map<std::string, std::string>{};
+    job.outputHashes = success ? outputHashes : std::map<std::string, std::string>{};
+    job.completionDigest = completionDigest;
     job.error = success ? std::string{} : error;
     job.finishedAtMs = nowMs;
     job.updatedAtMs = nowMs;

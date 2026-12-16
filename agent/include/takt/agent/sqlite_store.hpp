@@ -54,6 +54,8 @@ public:
                         bool success,
                         const std::string& resultUri,
                         const std::map<std::string, std::string>& outputs,
+                        const std::map<std::string, std::string>& outputHashes,
+                        const std::string& completionDigest,
                         const std::string& error,
                         Timestamp nowMs) override;
     bool tryHeartbeatJob(const std::string& jobId,

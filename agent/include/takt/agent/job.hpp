@@ -39,6 +39,11 @@ struct Job {
     std::string inputUri;
     // Runner capabilities required by this job.
     std::vector<std::string> requiredCapabilities;
+    // Output names the node declares; immutable requirement for delivery.
+    std::vector<std::string> declaredOutputs;
+    // Canonical digest of the accepted completion request, used to reject
+    // conflicting replays under the same lease.
+    std::string completionDigest;
     // Resolved named inputs and adopted named outputs for this attempt.
     std::map<std::string, std::string> inputs;
     // SHA-256 per input or output name when the controller knows it.

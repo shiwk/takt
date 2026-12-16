@@ -37,6 +37,22 @@ bool hasCapabilityPrefix(const std::set<std::string>& capabilities,
     return false;
 }
 
+std::string completionDigest(bool success,
+                             const std::string& resultUri,
+                             const std::string& resultSha256,
+                             const std::string& error,
+                             const std::map<std::string, CompletionOutput>& outputs)
+{
+    std::string canonical;
+    canonical += success ? "success;" : "failure;";
+    canonical += "uri=" + resultUri + ";sha=" + resultSha256 + ";err=" + error + ";";
+    for (const auto& entry : outputs) {
+        canonical += "out:" + entry.first + "=" + entry.second.uri + "|"
+            + entry.second.sha256 + "|" + std::to_string(entry.second.size) + ";";
+    }
+    return canonical;
+}
+
 std::string capabilityMismatch(const Job& job,
                                int runnerProtocolVersion,
                                const std::set<std::string>& runnerCapabilities)
@@ -157,13 +173,18 @@ Flow Scheduler::submitFlow(const FlowSpec& spec,
     std::lock_guard<std::mutex> lock(mutex_);
     const Timestamp now = clock_->nowMs();
 
+    // Resolve this request against a read-only overlay: a rejected, conflicting
+    // or replayed submission must not mutate the shared registry.
+    AgentRegistry requestRegistry;
+    for (const AgentSpec& existingAgent : registry_->list())
+        requestRegistry.add(existingAgent);
     for (const AgentSpec& agent : agents)
-        registry_->add(agent);
+        requestRegistry.add(agent);
 
     // The digest covers the flow definition and the resolved agent snapshot,
     // so reusing a key with different content is a conflict instead of a
     // silent return of the earlier flow.
-    const std::string requestDigest = submissionDigest(spec, *registry_);
+    const std::string requestDigest = submissionDigest(spec, requestRegistry);
     if (!idempotencyKey.empty()) {
         Flow existing;
         std::string existingDigest;
@@ -175,7 +196,7 @@ Flow Scheduler::submitFlow(const FlowSpec& spec,
         }
     }
 
-    const ValidationResult validation = validateFlow(spec, *registry_);
+    const ValidationResult validation = validateFlow(spec, requestRegistry);
     if (!validation.ok)
         throw std::invalid_argument(validation.error);
 
@@ -193,7 +214,7 @@ Flow Scheduler::submitFlow(const FlowSpec& spec,
         "{\"nodes\":" + std::to_string(spec.nodes.size()) + "}"));
 
     for (const FlowNode& node : spec.nodes) {
-        const auto agent = registry_->get(node.agentId);
+        const auto agent = requestRegistry.get(node.agentId);
         if (!agent)
             throw std::invalid_argument("unknown agent: " + node.agentId);
 
@@ -215,6 +236,7 @@ Flow Scheduler::submitFlow(const FlowSpec& spec,
         job.updatedAtMs = now;
         job.inputUri = node.inputUri;
         job.requiredCapabilities = node.requiredCapabilities;
+        job.declaredOutputs = node.outputs;
         if (!node.inputUri.empty()) {
             job.inputs["input"] = node.inputUri;
             if (artifactResolver_
@@ -252,6 +274,9 @@ Flow Scheduler::submitFlow(const FlowSpec& spec,
     }
 
     store_->createFlowBundle(flow, jobs, events, idempotencyKey, requestDigest);
+    // Only a successful new submission publishes its agent definitions.
+    for (const AgentSpec& agent : agents)
+        registry_->add(agent);
     return flow;
 }
 
@@ -450,10 +475,17 @@ CompleteResult Scheduler::complete(const std::string& jobId,
     std::lock_guard<std::mutex> lock(mutex_);
     const Timestamp now = clock_->nowMs();
 
+    const std::string requestDigest = completionDigest(
+        success, resultUri, resultSha256, error, namedOutputs);
     const auto existing = store_->getJob(jobId);
     if (existing && isTerminal(existing->status)
         && !existing->completedLeaseId.empty()
         && existing->completedLeaseId == leaseId) {
+        if (!existing->completionDigest.empty()) {
+            if (existing->completionDigest == requestDigest)
+                return {true, {}};
+            return {false, "completion receipt conflicts with the accepted result"};
+        }
         const bool acceptedSuccess = existing->status == JobStatus::Succeeded;
         const std::string acceptedResult = acceptedSuccess ? existing->resultUri : "";
         const std::string acceptedError = acceptedSuccess ? "" : existing->error;
@@ -485,6 +517,8 @@ CompleteResult Scheduler::complete(const std::string& jobId,
                     return {false, "completion is missing declared output '" + name + "'"};
             }
         } else {
+            if (node->outputs.size() > 1)
+                return {false, "job declares multiple outputs; named outputs are required"};
             for (const std::string& name : node->outputs)
                 outputs[name] = resultUri;
             if (!outputs.empty() && resultUri.empty())
@@ -492,8 +526,19 @@ CompleteResult Scheduler::complete(const std::string& jobId,
         }
     }
 
+    std::map<std::string, std::string> outputHashes;
+    if (success && node) {
+        for (const std::string& name : node->outputs) {
+            const auto named = namedOutputs.find(name);
+            const std::string digest = named != namedOutputs.end()
+                ? named->second.sha256 : resultSha256;
+            if (!digest.empty())
+                outputHashes[name] = digest;
+        }
+    }
     if (!store_->tryCompleteJob(
-            jobId, runnerId, leaseId, success, resultUri, outputs, error, now))
+            jobId, runnerId, leaseId, success, resultUri, outputs,
+            outputHashes, requestDigest, error, now))
         return {false, "job is not running under this runner or its lease expired"};
 
     const auto stored = store_->getJob(jobId);
@@ -502,16 +547,6 @@ CompleteResult Scheduler::complete(const std::string& jobId,
 
     Job job = *stored;
     if (success) {
-        if (node) {
-            for (const std::string& name : node->outputs) {
-                const auto named = namedOutputs.find(name);
-                const std::string digest = named != namedOutputs.end()
-                    ? named->second.sha256 : resultSha256;
-                if (!digest.empty())
-                    job.outputHashes[name] = digest;
-            }
-            store_->updateJob(job);
-        }
         appendEvent("job.succeeded", job.flowId, job.id, succeededData(job.resultUri));
         promoteDependentsLocked(job.flowId);
     } else if (job.attempts < job.maxAttempts) {
@@ -521,6 +556,7 @@ CompleteResult Scheduler::complete(const std::string& jobId,
         job.leaseOwner.clear();
         job.leaseId.clear();
         job.completedLeaseId.clear();
+        job.completionDigest.clear();
         job.leaseExpiresAtMs = 0;
         job.updatedAtMs = now;
         store_->updateJob(job);
@@ -545,11 +581,17 @@ CompleteResult Scheduler::complete(const std::string& jobId,
 
 bool Scheduler::heartbeatJob(const std::string& jobId,
                              const std::string& runnerId,
-                             const std::string& leaseId)
+                             const std::string& leaseId,
+                             Timestamp* leaseExpiresAtMs)
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    return store_->tryHeartbeatJob(
-        jobId, runnerId, leaseId, clock_->nowMs(), config_.leaseMs);
+    const Timestamp now = clock_->nowMs();
+    if (!store_->tryHeartbeatJob(
+            jobId, runnerId, leaseId, now, config_.leaseMs))
+        return false;
+    if (leaseExpiresAtMs)
+        *leaseExpiresAtMs = now + config_.leaseMs;
+    return true;
 }
 
 void Scheduler::tick()

@@ -259,6 +259,8 @@ void writeJob(rapidjson::Value& object, const Job& job, Allocator& allocator)
     addInt64(object, "lease_expires_at_ms", job.leaseExpiresAtMs, allocator);
     addString(object, "input_uri", job.inputUri, allocator);
     writeStringArray(object, "requires", job.requiredCapabilities, allocator);
+    writeStringArray(object, "declared_outputs", job.declaredOutputs, allocator);
+    addString(object, "completion_digest", job.completionDigest, allocator);
     writeStringMap(object, "inputs", job.inputs, allocator);
     writeStringMap(object, "input_hashes", job.inputHashes, allocator);
     writeStringMap(object, "output_hashes", job.outputHashes, allocator);
@@ -303,6 +305,8 @@ Job readJob(const rapidjson::Value& value)
     job.leaseExpiresAtMs = readInt64(value, "lease_expires_at_ms", 0);
     job.inputUri = readString(value, "input_uri");
     job.requiredCapabilities = readStringArray(value, "requires");
+    job.declaredOutputs = readStringArray(value, "declared_outputs");
+    job.completionDigest = readString(value, "completion_digest");
     job.inputs = readStringMap(value, "inputs");
     job.inputHashes = readStringMap(value, "input_hashes");
     job.outputHashes = readStringMap(value, "output_hashes");

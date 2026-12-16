@@ -590,3 +590,22 @@ TEST_F(HttpTest, AcceptsNamedOutputArtifactsInCompletion)
     EXPECT_STREQ(("artifact://" + key).c_str(),
                  outputs["fields"].GetString());
 }
+
+TEST_F(HttpTest, ReportsCorruptAdoptedArtifactsByOutputName)
+{
+    ASSERT_TRUE(client_->request(
+        "PUT", "/v1/artifacts/jobs/job-corrupt/result", "abc").ok);
+    agent::Job job;
+    job.id = "job-corrupt";
+    job.flowId = "flow-corrupt";
+    job.resultUri = "artifact://jobs/job-corrupt/result";
+    job.outputs["report"] = "artifact://jobs/job-corrupt/result";
+    job.outputHashes["report"] =
+        "0000000000000000000000000000000000000000000000000000000000000000";
+    controller_->store().createJob(job);
+
+    const auto issues = controller_->verifyAdoptedArtifacts();
+    ASSERT_EQ(1u, issues.size());
+    EXPECT_NE(std::string::npos, issues[0].find("corrupt adopted artifact"));
+    EXPECT_NE(std::string::npos, issues[0].find("output report"));
+}

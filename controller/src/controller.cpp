@@ -329,39 +329,56 @@ std::vector<std::string> Controller::verifyAdoptedArtifacts() const
     std::vector<std::string> issues;
     if (config_.artifactDir.empty())
         return issues;
+    struct ExpectedArtifact {
+        std::string uri;
+        std::set<std::string> names;
+        std::set<std::string> hashes;
+    };
     for (const Job& job : store_->listJobs()) {
-        std::set<std::string> seen;
-        std::vector<std::pair<std::string, std::string>> checks; // name, uri
-        if (!job.resultUri.empty())
-            checks.emplace_back("result", job.resultUri);
-        for (const auto& output : job.outputs)
-            checks.emplace_back(output.first, output.second);
-        for (const auto& check : checks) {
-            const std::string& uri = check.second;
-            if (!seen.insert(uri).second)
-                continue;
+        std::map<std::string, ExpectedArtifact> byUri;
+        if (!job.resultUri.empty()) {
+            ExpectedArtifact& entry = byUri[job.resultUri];
+            entry.uri = job.resultUri;
+            entry.names.insert("result");
+        }
+        for (const auto& output : job.outputs) {
+            ExpectedArtifact& entry = byUri[output.second];
+            entry.uri = output.second;
+            entry.names.insert(output.first);
+            const auto hash = job.outputHashes.find(output.first);
+            if (hash != job.outputHashes.end() && !hash->second.empty())
+                entry.hashes.insert(hash->second);
+        }
+        for (const auto& item : byUri) {
+            const std::string& uri = item.first;
             static const std::string prefix = "artifact://";
             if (uri.rfind(prefix, 0) != 0)
                 continue;
             const std::string key = uri.substr(prefix.size());
             if (key.empty() || key.find("..") != std::string::npos)
                 continue;
+            std::string label;
+            for (const std::string& name : item.second.names)
+                label += (label.empty() ? "" : ",") + name;
+            if (item.second.hashes.size() > 1) {
+                issues.push_back("conflicting expected hashes for adopted artifact "
+                                 + uri + " (job " + job.id + ", output " + label + ")");
+                continue;
+            }
             std::ifstream input(artifactPath(config_.artifactDir, key),
                                 std::ios::binary);
             if (!input) {
                 issues.push_back("missing adopted artifact " + uri
-                                 + " (job " + job.id + ", output "
-                                 + check.first + ")");
+                                 + " (job " + job.id + ", output " + label + ")");
                 continue;
             }
-            const std::string body((std::istreambuf_iterator<char>(input)),
-                                   std::istreambuf_iterator<char>());
-            const auto hash = job.outputHashes.find(check.first);
-            if (hash != job.outputHashes.end() && !hash->second.empty()
-                && http::sha256Hex(body) != hash->second)
-                issues.push_back("corrupt adopted artifact " + uri
-                                 + " (job " + job.id + ", output "
-                                 + check.first + ")");
+            if (!item.second.hashes.empty()) {
+                const std::string body((std::istreambuf_iterator<char>(input)),
+                                       std::istreambuf_iterator<char>());
+                if (http::sha256Hex(body) != *item.second.hashes.begin())
+                    issues.push_back("corrupt adopted artifact " + uri
+                                     + " (job " + job.id + ", output " + label + ")");
+            }
         }
     }
     return issues;
@@ -697,9 +714,15 @@ http::Response Controller::handle(const http::Request& request)
             if (leaseId.empty())
                 return errorResponse(400, "lease_id is required");
 
-            if (!scheduler_->heartbeatJob(segments[2], runnerId, leaseId))
+            agent::Timestamp leaseExpiresAtMs = 0;
+            if (!scheduler_->heartbeatJob(
+                    segments[2], runnerId, leaseId, &leaseExpiresAtMs))
                 return errorResponse(409, "lease is no longer valid");
-            return jsonResponse(200, "{\"accepted\":true}");
+            return jsonResponse(
+                200,
+                "{\"accepted\":true,\"lease_id\":" + quote(leaseId)
+                    + ",\"lease_expires_at_ms\":"
+                    + std::to_string(leaseExpiresAtMs) + "}");
         }
 
         if (segments.size() == 4 && segments[0] == "v1" && segments[1] == "jobs"
@@ -744,9 +767,11 @@ http::Response Controller::handle(const http::Request& request)
                         segments[2], leaseId);
                     if (!mismatch.empty())
                         return errorResponse(409, mismatch);
-                    namedOutputs.emplace(
-                        std::string(it->name.GetString(), it->name.GetStringLength()),
-                        std::move(output));
+                    if (!namedOutputs.emplace(
+                            std::string(it->name.GetString(),
+                                        it->name.GetStringLength()),
+                            std::move(output)).second)
+                        return errorResponse(400, "duplicate output name");
                 }
             }
 

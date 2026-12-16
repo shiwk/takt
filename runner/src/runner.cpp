@@ -294,6 +294,7 @@ public:
         , config_(config)
         , runtime_(std::move(runtime))
         , job_(std::move(job))
+        , leaseExpiresAtMs_(job_.leaseExpiresAtMs)
         , done_(std::move(done))
         , runnerRunning_(runnerRunning)
         , client_(io, config.host, config.port, 5000)
@@ -324,8 +325,22 @@ public:
                 result.error = resolveError;
             } else {
                 try {
+                    agent::TaskEnvelope envelope =
+                        agent::taskEnvelopeFromJob(resolved);
+                    // Execution budget is fixed for the attempt; lease
+                    // renewal only keeps the right to submit alive.
+                    if (resolved.policy.wallSeconds > 0) {
+                        const auto nowMs =
+                            std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::system_clock::now().time_since_epoch())
+                                .count();
+                        envelope.deadlineAtMs =
+                            nowMs + static_cast<agent::Timestamp>(resolved.policy.wallSeconds) * 1000;
+                    } else if (self->leaseExpiresAtMs_.load() > 0) {
+                        envelope.deadlineAtMs = self->leaseExpiresAtMs_.load();
+                    }
                     result = self->runtime_->run(
-                        agent::taskEnvelopeFromJob(resolved), [self]() {
+                        envelope, [self]() {
                             return self->stopping_.load()
                                 || self->leaseLost_.load()
                                 || !self->runnerRunning_.load();
@@ -394,6 +409,17 @@ private:
                              return;
                          if (result.ok && result.status == 200) {
                              self->heartbeatFailures_ = 0;
+                             try {
+                                 const auto document =
+                                     agent::parseJsonObject(result.body);
+                                 const auto expiry = document.FindMember(
+                                     "lease_expires_at_ms");
+                                 if (expiry != document.MemberEnd()
+                                     && expiry->value.IsInt64())
+                                     self->leaseExpiresAtMs_.store(
+                                         expiry->value.GetInt64());
+                             } catch (const std::exception&) {
+                             }
                              self->scheduleHeartbeat();
                              return;
                          }
@@ -490,6 +516,7 @@ private:
     Runner::Config config_;
     std::shared_ptr<Runtime> runtime_;
     agent::Job job_;
+    std::atomic<agent::Timestamp> leaseExpiresAtMs_;
     std::function<void(const std::string&)> done_;
     std::atomic<bool>& runnerRunning_;
     http::AsyncHttpClient client_;

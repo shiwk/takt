@@ -108,7 +108,8 @@ public:
                             const std::string& error);
 
     bool heartbeatJob(const std::string& jobId, const std::string& runnerId,
-                      const std::string& leaseId);
+                      const std::string& leaseId,
+                      Timestamp* leaseExpiresAtMs = nullptr);
 
     // Reclaims expired leases and refreshes flow status. Safe to call at any
     // time; the controller calls it on a timer, and claim() calls it first.

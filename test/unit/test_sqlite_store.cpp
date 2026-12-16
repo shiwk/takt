@@ -119,9 +119,9 @@ TEST_F(SqliteStoreTest, ConditionalLeaseOperations)
     EXPECT_FALSE(store.tryMarkRunning("job-1", "runner-2", "lease-2", 1000, 100));
     EXPECT_TRUE(store.tryHeartbeatJob("job-1", "runner-1", "lease-1", 1050, 100));
     EXPECT_TRUE(store.tryCompleteJob("job-1", "runner-1", "lease-1", true,
-                                     "artifact://result", {}, "", 1100));
+                                     "artifact://result", {}, {}, "", "", 1100));
     EXPECT_FALSE(store.tryCompleteJob("job-1", "runner-1", "lease-1", true,
-                                      "artifact://again", {}, "", 1100));
+                                      "artifact://again", {}, {}, "", "", 1100));
 
     const auto job = store.getJob("job-1");
     ASSERT_TRUE(job.has_value());
@@ -215,7 +215,7 @@ TEST_F(SqliteStoreTest, TickReplaysCompletionAfterPartialWrite)
     ASSERT_EQ(1u, claimed.size());
     ASSERT_TRUE(store->tryCompleteJob(
         claimed[0].id, "runner-1", claimed[0].leaseId,
-        true, "artifact://root", {}, "", 1000));
+        true, "artifact://root", {}, {}, "", "", 1000));
 
     // Simulate a crash after the job write but before promotion/flow status.
     scheduler.tick();

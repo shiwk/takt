@@ -53,6 +53,13 @@ void removeContainer(const std::string& name)
     (void)std::system(command.c_str());
 }
 
+bool containerExists(const std::string& name)
+{
+    const std::string command =
+        "docker inspect " + name + " >/dev/null 2>&1";
+    return std::system(command.c_str()) == 0;
+}
+
 } // namespace
 
 TEST(DockerSandboxTest, TwoContainersEchoTheirOwnInput)
@@ -110,6 +117,7 @@ TEST(DockerSandboxTest, CancellationStopsTheContainerRun)
 
     EXPECT_TRUE(outcome.cancelled);
     EXPECT_LT(elapsed.count(), 5000);
+    EXPECT_FALSE(containerExists(name)) << "cancelled container still exists";
     removeContainer(name);
 }
 
@@ -129,5 +137,6 @@ TEST(DockerSandboxTest, TimeoutBoundsTheContainerRun)
     EXPECT_FALSE(outcome.ok);
     EXPECT_NE(std::string::npos, outcome.error.find("timeout"));
     EXPECT_LT(elapsed.count(), 5000);
+    EXPECT_FALSE(containerExists(name)) << "timed-out container still exists";
     removeContainer(name);
 }

@@ -414,6 +414,7 @@ TEST(ContractsTest, TaskEnvelopeRoundTripsExecutionFields)
     job.inputHashes["fields"] = "hash-fields";
     job.inputUri = "artifact://inputs/document-a";
     job.leaseExpiresAtMs = 1700000060000LL;
+    job.declaredOutputs = {"validation"};
 
     const TaskEnvelope task = taskEnvelopeFromJob(job);
     EXPECT_EQ(kTaskProtocolVersion, task.protocolVersion);
@@ -431,6 +432,8 @@ TEST(ContractsTest, TaskEnvelopeRoundTripsExecutionFields)
     EXPECT_EQ(task.leaseId, restored.leaseId);
     EXPECT_EQ(task.inputs, restored.inputs);
     EXPECT_EQ("hash-fields", restored.inputHashes.at("fields"));
+    ASSERT_EQ(1u, restored.outputs.size());
+    EXPECT_EQ("validation", restored.outputs[0]);
     EXPECT_EQ(30, restored.policy.wallSeconds);
     EXPECT_EQ(task.deadlineAtMs, restored.deadlineAtMs);
 }
