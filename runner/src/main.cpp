@@ -72,6 +72,8 @@ void printUsage()
         << "  --lease-seconds <n>        job heartbeat lease\n"
         << "  --poll-ms <n>              idle poll interval\n"
         << "  --runtime <name>           process (default), fake, or capsule\n"
+        << "  --capability <name>        advertised runner capability (repeatable),\n"
+        << "                             e.g. sandbox:read-only or network:none\n"
         << "  --worker <path>            process worker executable (default next to\n"
         << "                             this binary as takt_job_worker)\n"
         << "  --capsule-worker <path>    stdin/stdout harness for capsule mode\n"
@@ -171,6 +173,8 @@ int main(int argc, char** argv)
                 config.pollMs = parseInt(next("--poll-ms"), "--poll-ms");
             } else if (argument == "--runtime") {
                 config.runtime = next("--runtime");
+            } else if (argument == "--capability") {
+                config.capabilities.push_back(next("--capability"));
             } else if (argument == "--worker") {
                 workerPath = next("--worker");
             } else if (argument == "--capsule-worker") {

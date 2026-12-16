@@ -27,6 +27,16 @@ std::string submissionDigest(const FlowSpec& spec, const AgentRegistry& registry
 }
 
 // Empty when the runner satisfies the job's capability and protocol floor.
+bool hasCapabilityPrefix(const std::set<std::string>& capabilities,
+                         const std::string& prefix)
+{
+    for (const std::string& capability : capabilities) {
+        if (capability.rfind(prefix, 0) == 0)
+            return true;
+    }
+    return false;
+}
+
 std::string capabilityMismatch(const Job& job,
                                int runnerProtocolVersion,
                                const std::set<std::string>& runnerCapabilities)
@@ -38,6 +48,17 @@ std::string capabilityMismatch(const Job& job,
             && runnerProtocolVersion < kTaskProtocolVersion)
             return "runner protocol is older than task-envelope.v1";
     }
+    // A runner that declares isolation capabilities must be able to enforce
+    // the job's sandbox and network policy. Runners that declare none keep the
+    // legacy runtime-only matching.
+    if (hasCapabilityPrefix(runnerCapabilities, "sandbox:")
+        && !job.policy.sandbox.empty()
+        && !runnerCapabilities.count("sandbox:" + job.policy.sandbox))
+        return "runner cannot enforce sandbox " + job.policy.sandbox;
+    if (hasCapabilityPrefix(runnerCapabilities, "network:")
+        && !job.policy.network.empty()
+        && !runnerCapabilities.count("network:" + job.policy.network))
+        return "runner cannot enforce network " + job.policy.network;
     return {};
 }
 

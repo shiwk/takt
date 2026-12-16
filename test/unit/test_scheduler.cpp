@@ -989,3 +989,33 @@ TEST(SchedulerTest, RejectsMissingOrUndeclaredNamedOutputs)
         incomplete, "");
     EXPECT_FALSE(missingDeclared.accepted);
 }
+
+TEST(SchedulerTest, EnforcesDeclaredIsolationPolicy)
+{
+    Fixture fixture;
+    fixture.store->upsertRunner(
+        {"restricted-runner", 1, "fake", 1,
+         {"task-envelope.v1", "sandbox:read-only", "network:none"}, 0});
+
+    AgentSpec agent = makeAgent("worker");
+    agent.policy.sandbox = "workspace-write";
+    agent.policy.network = "none";
+    FlowSpec spec;
+    spec.name = "policy";
+    FlowNode node;
+    node.id = "root";
+    node.agentId = "worker";
+    spec.nodes = {node};
+
+    fixture.submit(spec, {agent});
+    EXPECT_TRUE(fixture.claim("restricted-runner").empty());
+    const auto waiting = fixture.scheduler->waitingJobs("restricted-runner");
+    ASSERT_EQ(1u, waiting.size());
+    EXPECT_NE(std::string::npos, waiting[0].reason.find("sandbox workspace-write"));
+
+    fixture.store->upsertRunner(
+        {"restricted-runner", 1, "fake", 1,
+         {"task-envelope.v1", "sandbox:read-only", "sandbox:workspace-write",
+          "network:none"}, 0});
+    ASSERT_EQ(1u, fixture.claim("restricted-runner").size());
+}
