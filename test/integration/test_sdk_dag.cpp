@@ -13,6 +13,7 @@
 #include "takt/client.hpp"
 #include "takt/controller/controller.hpp"
 #include "takt/http/http.hpp"
+#include "takt/http/sha256.hpp"
 #include "takt/runner/runner.hpp"
 
 namespace {
@@ -44,7 +45,8 @@ public:
                 "PUT", "/v1/artifacts/" + key, extracted);
             if (!put.ok)
                 return {false, {}, "extract upload failed: " + put.error};
-            return {true, "artifact://" + key, {}};
+            return {true, "artifact://" + key, takt::http::sha256Hex(extracted),
+                    static_cast<std::int64_t>(extracted.size()), {}};
         }
 
         if (job.nodeId == "validate") {
@@ -77,7 +79,9 @@ public:
                 "PUT", "/v1/artifacts/" + outputKey, validatedJson);
             if (!put.ok)
                 return {false, {}, "validate upload failed: " + put.error};
-            return {true, "artifact://" + outputKey, {}};
+            return {true, "artifact://" + outputKey,
+                    takt::http::sha256Hex(validatedJson),
+                    static_cast<std::int64_t>(validatedJson.size()), {}};
         }
 
         return {false, {}, "unexpected node"};
@@ -119,6 +123,8 @@ protected:
         runnerConfig.leaseSeconds = 5;
         runnerConfig.pollMs = 10;
         runnerConfig.runtime = "fake";
+        runnerConfig.capabilities = {"task-envelope.v1", "named-outputs.v1",
+                                     "sandbox:read-only", "network:none"};
         runner_ = std::make_unique<runner::Runner>(runnerConfig, runtime_);
         runner_->start();
     }

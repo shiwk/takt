@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <stdexcept>
 #include <thread>
 
@@ -134,9 +135,20 @@ namespace
         return !document.HasParseError() && document.IsObject();
     }
 
+    bool definitiveSubmitRejection(int status)
+    {
+        return status >= 400 && status < 500 && status != 408 && status != 429;
+    }
+
+    bool uncertainSubmitStatus(int status)
+    {
+        return status == 0 || status >= 500 || status == 408 || status == 429;
+    }
+
     takt::sdk::FlowResult parseSubmitResponse(const takt::sdk::HttpResult &response)
     {
         takt::sdk::FlowResult result;
+        result.httpStatus = response.status;
         if (!response.ok)
         {
             result.error = response.error.empty()
@@ -278,9 +290,42 @@ namespace takt
                               const std::string &promptRef,
                               const std::string &idempotencyKey)
     {
-        const std::string body =
-            buildFlow(flowName, promptRef, config_, idempotencyKey);
-        return parseSubmitResponse(post("/v1/flows", body));
+        return submitRequest(buildFlow(flowName, promptRef, config_, idempotencyKey),
+                             idempotencyKey);
+    }
+
+    FlowResult Client::submitRequest(const std::string &body,
+                                     const std::string &idempotencyKey)
+    {
+        const HttpResult first = post("/v1/flows", body);
+        FlowResult result = parseSubmitResponse(first);
+        const bool uncertain = uncertainSubmitStatus(first.status)
+            || (first.ok && !result.ok);
+        if (!result.ok && !idempotencyKey.empty() && uncertain)
+        {
+            // Retry the exact request once: the server enforces same-key
+            // same-digest and returns the original flow or a conflict.
+            const HttpResult retry = post("/v1/flows", body);
+            FlowResult retried = parseSubmitResponse(retry);
+            if (retried.ok) {
+                return retried;
+            }
+            if (definitiveSubmitRejection(retry.status)) {
+                retried.rejected = true;
+                return retried;
+            }
+            // A key lookup cannot prove this request matches the stored flow.
+            // Keep the submission unconfirmed instead of adopting old results.
+            retried.unconfirmed = true;
+            if (retried.error.empty())
+                retried.error = "submission unconfirmed";
+            return retried;
+        }
+        if (!result.ok) {
+            result.rejected = definitiveSubmitRejection(first.status);
+            result.unconfirmed = !result.rejected;
+        }
+        return result;
     }
 
     std::string Client::buildFlow(const FlowSpec &spec,
@@ -382,8 +427,55 @@ namespace takt
     FlowResult Client::submitFlow(const FlowSpec &spec,
                                   const std::string &idempotencyKey)
     {
-        return parseSubmitResponse(
-            post("/v1/flows", buildFlow(spec, config_, idempotencyKey)));
+        return submitRequest(buildFlow(spec, config_, idempotencyKey),
+                             idempotencyKey);
+    }
+
+    FlowResult Client::lookup(const std::string &idempotencyKey)
+    {
+        FlowResult result;
+        if (idempotencyKey.empty())
+        {
+            result.error = "idempotency key is required";
+            return result;
+        }
+        std::string encoded;
+        for (unsigned char c : idempotencyKey)
+        {
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9') || c == '-' || c == '_'
+                || c == '.' || c == '~')
+                encoded.push_back(static_cast<char>(c));
+            else
+            {
+                char buffer[4];
+                std::snprintf(buffer, sizeof(buffer), "%%%02X", c);
+                encoded += buffer;
+            }
+        }
+        const HttpResult response = get("/v1/flows?key=" + encoded);
+        if (!response.ok)
+        {
+            result.error = response.error.empty()
+                ? "lookup failed: HTTP " + std::to_string(response.status)
+                : response.error;
+            return result;
+        }
+        rapidjson::Document document;
+        if (!parseJson(response.body, document))
+        {
+            result.error = "invalid lookup response";
+            return result;
+        }
+        result.flowId = stringMember(document, "id");
+        result.status = stringMember(document, "status");
+        if (result.flowId.empty())
+        {
+            result.error = "lookup response has no flow id";
+            return result;
+        }
+        result.ok = true;
+        return result;
     }
 
     FlowResult Client::wait(const std::string &flowId)
@@ -448,6 +540,17 @@ namespace takt
                                 if (result.resultUri.empty())
                                     result.resultUri =
                                         stringMember(job, "result_uri");
+                                const std::string status =
+                                    stringMember(job, "artifact_status");
+                                auto rank = [](const std::string &value) {
+                                    if (value == "missing") return 4;
+                                    if (value == "corrupt") return 3;
+                                    if (value == "unverified") return 2;
+                                    if (value == "available") return 1;
+                                    return 0;
+                                };
+                                if (rank(status) > rank(result.artifactStatus))
+                                    result.artifactStatus = status;
                             }
                         }
 
@@ -486,6 +589,12 @@ namespace takt
                                     }
                                 }
                             }
+                        }
+                        if (result.artifactStatus == "missing"
+                            || result.artifactStatus == "corrupt") {
+                            result.ok = false;
+                            result.error = "artifact_status: " + result.artifactStatus;
+                            return result;
                         }
                         result.ok = true;
                         return result;

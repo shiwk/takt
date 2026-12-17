@@ -9,6 +9,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -608,4 +609,434 @@ TEST_F(HttpTest, ReportsCorruptAdoptedArtifactsByOutputName)
     ASSERT_EQ(1u, issues.size());
     EXPECT_NE(std::string::npos, issues[0].find("corrupt adopted artifact"));
     EXPECT_NE(std::string::npos, issues[0].find("output report"));
+}
+
+TEST_F(HttpTest, QueriesACompletionReceiptByJobAndLease)
+{
+    const std::string flowId = submitFlow();
+    ASSERT_FALSE(flowId.empty());
+    registerRunner("r1");
+    const auto job = leaseJob("r1");
+    ASSERT_TRUE(job.has_value());
+
+    const auto completed = client_->post(
+        "/v1/jobs/" + job->id + "/complete",
+        "{\"runner_id\":\"r1\",\"lease_id\":\"" + job->leaseId
+            + "\",\"success\":true,\"result_uri\":\"artifact://result\"}");
+    ASSERT_EQ(200, completed.status) << completed.body;
+
+    const auto receipt = client_->get(
+        "/v1/jobs/" + job->id + "/receipt?lease_id=" + job->leaseId);
+    ASSERT_EQ(200, receipt.status) << receipt.body;
+    const auto document = agent::parseJsonObject(receipt.body);
+    EXPECT_STREQ("accepted", document["decision"].GetString());
+    EXPECT_STREQ("artifact://result", document["result_uri"].GetString());
+
+    const auto missing = client_->get(
+        "/v1/jobs/" + job->id + "/receipt?lease_id=lease-other");
+    EXPECT_EQ(404, missing.status);
+}
+
+TEST_F(HttpTest, FlowQueryReportsArtifactIntegrityStatus)
+{
+    agent::AgentSpec worker;
+    worker.id = "worker";
+    worker.runtime = "fake";
+    worker.model = "model";
+    agent::FlowNode node;
+    node.id = "root";
+    node.agentId = "worker";
+    node.outputs = {"report"};
+    agent::FlowSpec spec;
+    spec.name = "integrity";
+    spec.nodes = {node};
+
+    const auto submitted = client_->post(
+        "/v1/flows",
+        "{\"flow\":" + agent::toJson(spec)
+            + ",\"agents\":[" + agent::toJson(worker) + "]}");
+    ASSERT_EQ(201, submitted.status) << submitted.body;
+    const std::string flowId =
+        agent::parseJsonObject(submitted.body)["id"].GetString();
+
+    registerRunner("r1");
+    const auto job = leaseJob("r1");
+    ASSERT_TRUE(job.has_value());
+    const std::string key = "jobs/" + job->id + "/report";
+    ASSERT_TRUE(client_->request("PUT", "/v1/artifacts/" + key, "abc").ok);
+    const auto completed = client_->post(
+        "/v1/jobs/" + job->id + "/complete",
+        "{\"runner_id\":\"r1\",\"lease_id\":\"" + job->leaseId
+            + "\",\"success\":true,\"outputs\":{\"report\":{\"uri\":"
+              "\"artifact://" + key + "\",\"sha256\":"
+              "\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\","
+              "\"size\":3}}}");
+    ASSERT_EQ(200, completed.status) << completed.body;
+
+    auto statusOf = [&]() {
+        const auto flow = client_->get("/v1/flows/" + flowId);
+        EXPECT_TRUE(flow.ok);
+        return std::string(
+            agent::parseJsonObject(flow.body)["jobs"][0]["artifact_status"]
+                .GetString());
+    };
+    EXPECT_EQ("available", statusOf());
+
+    {
+        std::ofstream file(artifactDir_ + "/" + key, std::ios::binary | std::ios::trunc);
+        file << "abd";
+    }
+    EXPECT_EQ("corrupt", statusOf());
+    const auto corruptDownload = client_->get("/v1/artifacts/" + key);
+    EXPECT_EQ(409, corruptDownload.status) << corruptDownload.body;
+
+    std::filesystem::remove(artifactDir_ + "/" + key);
+    EXPECT_EQ("missing", statusOf());
+    const auto missingDownload = client_->get("/v1/artifacts/" + key);
+    EXPECT_EQ(404, missingDownload.status);
+}
+
+TEST_F(HttpTest, LookupByKeyAndFailedAttemptReceipt)
+{
+    agent::AgentSpec worker;
+    worker.id = "worker";
+    worker.runtime = "fake";
+    worker.model = "model";
+    agent::FlowNode node;
+    node.id = "root";
+    node.agentId = "worker";
+    agent::FlowSpec spec;
+    spec.name = "lookup";
+    spec.nodes = {node};
+
+    const auto submitted = client_->post(
+        "/v1/flows",
+        "{\"idempotency_key\":\"lookup/key\",\"flow\":" + agent::toJson(spec)
+            + ",\"agents\":[" + agent::toJson(worker) + "]}");
+    ASSERT_EQ(201, submitted.status) << submitted.body;
+    const std::string flowId =
+        agent::parseJsonObject(submitted.body)["id"].GetString();
+
+    const auto looked = client_->get("/v1/flows?key=lookup%2Fkey");
+    ASSERT_EQ(200, looked.status) << looked.body;
+    EXPECT_STREQ(flowId.c_str(),
+                 agent::parseJsonObject(looked.body)["id"].GetString());
+
+    registerRunner("r1");
+    const auto job = leaseJob("r1");
+    ASSERT_TRUE(job.has_value());
+    const auto failed = client_->post(
+        "/v1/jobs/" + job->id + "/complete",
+        "{\"runner_id\":\"r1\",\"lease_id\":\"" + job->leaseId
+            + "\",\"success\":false,\"error\":\"boom\"}");
+    ASSERT_EQ(200, failed.status) << failed.body;
+
+    const auto receipt = client_->get(
+        "/v1/jobs/" + job->id + "/receipt?lease_id=" + job->leaseId);
+    ASSERT_EQ(200, receipt.status) << receipt.body;
+    EXPECT_STREQ("retry_scheduled",
+                 agent::parseJsonObject(receipt.body)["decision"].GetString());
+    EXPECT_STREQ("boom", agent::parseJsonObject(receipt.body)["error"].GetString());
+}
+
+TEST_F(HttpTest, PreservesMainResultSizeAndDetectsTamper)
+{
+    agent::AgentSpec worker;
+    worker.id = "worker";
+    worker.runtime = "fake";
+    worker.model = "model";
+    agent::FlowNode node;
+    node.id = "root";
+    node.agentId = "worker";
+    agent::FlowSpec spec;
+    spec.name = "main-size";
+    spec.nodes = {node};
+    const auto submitted = client_->post(
+        "/v1/flows",
+        "{\"flow\":" + agent::toJson(spec)
+            + ",\"agents\":[" + agent::toJson(worker) + "]}");
+    ASSERT_EQ(201, submitted.status) << submitted.body;
+    const std::string flowId =
+        agent::parseJsonObject(submitted.body)["id"].GetString();
+
+    registerRunner("r1");
+    const auto job = leaseJob("r1");
+    ASSERT_TRUE(job.has_value());
+    const std::string key = "jobs/" + job->id + "/" + job->leaseId + "/result";
+    ASSERT_TRUE(client_->request("PUT", "/v1/artifacts/" + key, "abc").ok);
+    const auto completed = client_->post(
+        "/v1/jobs/" + job->id + "/complete",
+        "{\"runner_id\":\"r1\",\"lease_id\":\"" + job->leaseId
+            + "\",\"success\":true,\"result_uri\":\"artifact://" + key
+            + "\",\"result_sha256\":"
+              "\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\","
+              "\"result_size\":3}");
+    ASSERT_EQ(200, completed.status) << completed.body;
+
+    const auto stored = controller_->store().getJob(job->id);
+    ASSERT_TRUE(stored.has_value());
+    EXPECT_EQ(3, stored->resultSize);
+    EXPECT_EQ("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+              stored->resultSha256);
+
+    auto statusOf = [&]() {
+        const auto flow = client_->get("/v1/flows/" + flowId);
+        EXPECT_TRUE(flow.ok);
+        return std::string(
+            agent::parseJsonObject(flow.body)["jobs"][0]["artifact_status"]
+                .GetString());
+    };
+    EXPECT_EQ("available", statusOf());
+    {
+        std::ofstream file(artifactDir_ + "/" + key,
+                           std::ios::binary | std::ios::trunc);
+        file << "xyz";
+    }
+    EXPECT_EQ("corrupt", statusOf());
+    const auto blocked = client_->get("/v1/artifacts/" + key);
+    EXPECT_EQ(409, blocked.status) << blocked.body;
+}
+
+TEST_F(HttpTest, CompletionReplayChecksIdentityAndContentBeforeFiles)
+{
+    auto submitSingle = [&](bool withOutput) {
+        agent::AgentSpec worker;
+        worker.id = "worker";
+        worker.runtime = "fake";
+        worker.model = "model";
+        agent::FlowNode node;
+        node.id = "root";
+        node.agentId = "worker";
+        if (withOutput)
+            node.outputs = {"report"};
+        agent::FlowSpec spec;
+        spec.name = withOutput ? "replay-named" : "replay-main";
+        spec.nodes = {node};
+        const auto submitted = client_->post(
+            "/v1/flows",
+            "{\"flow\":" + agent::toJson(spec)
+                + ",\"agents\":[" + agent::toJson(worker) + "]}");
+        EXPECT_EQ(201, submitted.status) << submitted.body;
+        return std::string(
+            agent::parseJsonObject(submitted.body)["id"].GetString());
+    };
+    const std::string hash =
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    // Main result: replay uses identity and the original request digest.
+    const std::string flowId = submitSingle(false);
+    registerRunner("r1");
+    auto job = leaseJob("r1");
+    ASSERT_TRUE(job.has_value());
+    const std::string key = "jobs/" + job->id + "/" + job->leaseId + "/result";
+    ASSERT_TRUE(client_->request("PUT", "/v1/artifacts/" + key, "abc").ok);
+    const std::string original =
+        "{\"runner_id\":\"r1\",\"lease_id\":\"" + job->leaseId
+        + "\",\"success\":true,\"result_uri\":\"artifact://" + key
+        + "\",\"result_sha256\":\"" + hash + "\",\"result_size\":3}";
+    auto complete = [&](const std::string& body) {
+        return client_->post("/v1/jobs/" + job->id + "/complete", body);
+    };
+    ASSERT_EQ(200, complete(original).status);
+    EXPECT_EQ(200, complete(original).status);
+    std::string changedRunner = original;
+    changedRunner.replace(changedRunner.find("\"r1\""), 4, "\"r2\"");
+    const auto badRunner = complete(changedRunner);
+    EXPECT_EQ(409, badRunner.status) << badRunner.body;
+    const std::string noSize =
+        "{\"runner_id\":\"r1\",\"lease_id\":\"" + job->leaseId
+        + "\",\"success\":true,\"result_uri\":\"artifact://" + key
+        + "\",\"result_sha256\":\"" + hash + "\"}";
+    const auto missingSize = complete(noSize);
+    EXPECT_EQ(409, missingSize.status) << missingSize.body;
+    {
+        std::ofstream file(artifactDir_ + "/" + key,
+                           std::ios::binary | std::ios::trunc);
+        file << "xyz";
+    }
+    const auto historical = complete(original);
+    ASSERT_EQ(200, historical.status) << historical.body;
+    EXPECT_TRUE(agent::parseJsonObject(historical.body)["accepted"].GetBool());
+    const auto blocked = client_->get("/v1/artifacts/" + key);
+    EXPECT_EQ(409, blocked.status) << blocked.body;
+    const auto detail = client_->get("/v1/flows/" + flowId);
+    ASSERT_EQ(200, detail.status);
+    bool foundCorrupt = false;
+    const auto detailDoc = agent::parseJsonObject(detail.body);
+    for (const auto& item : detailDoc["jobs"].GetArray()) {
+        if (std::string(item["id"].GetString()) == job->id) {
+            EXPECT_STREQ("corrupt", item["artifact_status"].GetString());
+            foundCorrupt = true;
+        }
+    }
+    EXPECT_TRUE(foundCorrupt);
+    const auto receipt = client_->get(
+        "/v1/jobs/" + job->id + "/receipt?lease_id=" + job->leaseId);
+    ASSERT_EQ(200, receipt.status);
+    EXPECT_STREQ("accepted",
+                 agent::parseJsonObject(receipt.body)["decision"].GetString());
+
+    // Named output replay: same identity/content rule.
+    const std::string namedFlow = submitSingle(true);
+    ASSERT_FALSE(namedFlow.empty());
+    job = leaseJob("r1");
+    ASSERT_TRUE(job.has_value());
+    const std::string namedKey =
+        "jobs/" + job->id + "/" + job->leaseId + "/report";
+    ASSERT_TRUE(client_->request("PUT", "/v1/artifacts/" + namedKey, "abc").ok);
+    const std::string namedBody =
+        "{\"runner_id\":\"r1\",\"lease_id\":\"" + job->leaseId
+        + "\",\"success\":true,\"outputs\":{\"report\":{\"uri\":"
+          "\"artifact://" + namedKey + "\",\"sha256\":\"" + hash
+        + "\",\"size\":3}}}";
+    ASSERT_EQ(200, client_->post("/v1/jobs/" + job->id + "/complete",
+                                 namedBody).status);
+    {
+        std::ofstream file(artifactDir_ + "/" + namedKey,
+                           std::ios::binary | std::ios::trunc);
+        file << "xyz";
+    }
+    ASSERT_EQ(200, client_->post("/v1/jobs/" + job->id + "/complete",
+                                 namedBody).status);
+    EXPECT_EQ(409,
+              client_->get("/v1/artifacts/" + namedKey).status);
+
+    // A new completion still verifies the current file.
+    const std::string freshFlow = submitSingle(false);
+    ASSERT_FALSE(freshFlow.empty());
+    job = leaseJob("r1");
+    ASSERT_TRUE(job.has_value());
+    const std::string freshKey =
+        "jobs/" + job->id + "/" + job->leaseId + "/result";
+    ASSERT_TRUE(client_->request("PUT", "/v1/artifacts/" + freshKey, "abc").ok);
+    {
+        std::ofstream file(artifactDir_ + "/" + freshKey,
+                           std::ios::binary | std::ios::trunc);
+        file << "xyz";
+    }
+    const std::string freshBody =
+        "{\"runner_id\":\"r1\",\"lease_id\":\"" + job->leaseId
+        + "\",\"success\":true,\"result_uri\":\"artifact://" + freshKey
+        + "\",\"result_sha256\":\"" + hash + "\",\"result_size\":3}";
+    EXPECT_EQ(409,
+              client_->post("/v1/jobs/" + job->id + "/complete",
+                            freshBody).status);
+}
+
+TEST_F(HttpTest, CompleteResponseCarriesPersistentDecisionAndReplay)
+{
+    auto submit = [&](int maxAttempts) {
+        agent::AgentSpec worker;
+        worker.id = "worker";
+        worker.runtime = "fake";
+        worker.model = "model";
+        agent::FlowNode node;
+        node.id = "root";
+        node.agentId = "worker";
+        node.maxAttempts = maxAttempts;
+        agent::FlowSpec spec;
+        spec.name = "decision-http";
+        spec.nodes = {node};
+        const auto submitted = client_->post(
+            "/v1/flows",
+            "{\"flow\":" + agent::toJson(spec)
+                + ",\"agents\":[" + agent::toJson(worker) + "]}");
+        EXPECT_EQ(201, submitted.status) << submitted.body;
+        return std::string(
+            agent::parseJsonObject(submitted.body)["id"].GetString());
+    };
+    auto receiptsForLease = [&](const std::string& jobId, const std::string& leaseId) {
+        return client_->get("/v1/jobs/" + jobId + "/receipt?lease_id=" + leaseId);
+    };
+    auto eventCount = [&](const std::string& flowId, const std::string& type) {
+        const auto events = client_->get("/v1/flows/" + flowId + "/events");
+        EXPECT_TRUE(events.ok);
+        int count = 0;
+        const auto eventsDoc = agent::parseJsonObject(events.body);
+        for (const auto& event : eventsDoc["events"].GetArray()) {
+            if (std::string(event["type"].GetString()) == type)
+                ++count;
+        }
+        return count;
+    };
+    registerRunner("r1");
+
+    // Normal success: accepted / succeeded.
+    {
+        const std::string flowId = submit(1);
+        const auto job = leaseJob("r1");
+        ASSERT_TRUE(job.has_value());
+        const std::string body =
+            "{\"runner_id\":\"r1\",\"lease_id\":\"" + job->leaseId
+            + "\",\"success\":true,\"result_uri\":\"capsule://ok\"}";
+        const auto first = client_->post("/v1/jobs/" + job->id + "/complete", body);
+        ASSERT_EQ(200, first.status) << first.body;
+        auto document = agent::parseJsonObject(first.body);
+        EXPECT_TRUE(document["accepted"].GetBool());
+        EXPECT_STREQ("accepted", document["decision"].GetString());
+        EXPECT_STREQ("succeeded", document["status"].GetString());
+        const auto replay = client_->post("/v1/jobs/" + job->id + "/complete", body);
+        ASSERT_EQ(200, replay.status) << replay.body;
+        document = agent::parseJsonObject(replay.body);
+        EXPECT_STREQ("accepted", document["decision"].GetString());
+        const auto receipt = receiptsForLease(job->id, job->leaseId);
+        ASSERT_EQ(200, receipt.status);
+        EXPECT_STREQ("accepted",
+                     agent::parseJsonObject(receipt.body)["decision"].GetString());
+        EXPECT_EQ(1, eventCount(flowId, "job.succeeded"));
+        const auto detail = client_->get("/v1/flows/" + flowId);
+        ASSERT_TRUE(detail.ok);
+        EXPECT_EQ(1, agent::parseJsonObject(detail.body)["jobs"][0]["attempts"].GetInt());
+    }
+
+    // Permanent failure (maxAttempts=1): failed / failed.
+    {
+        const std::string flowId = submit(1);
+        const auto job = leaseJob("r1");
+        ASSERT_TRUE(job.has_value());
+        const std::string body =
+            "{\"runner_id\":\"r1\",\"lease_id\":\"" + job->leaseId
+            + "\",\"success\":false,\"error\":\"missing output\"}";
+        const auto first = client_->post("/v1/jobs/" + job->id + "/complete", body);
+        ASSERT_EQ(200, first.status) << first.body;
+        auto document = agent::parseJsonObject(first.body);
+        EXPECT_STREQ("failed", document["decision"].GetString());
+        EXPECT_STREQ("failed", document["status"].GetString());
+        const auto replay = client_->post("/v1/jobs/" + job->id + "/complete", body);
+        ASSERT_EQ(200, replay.status);
+        EXPECT_STREQ("failed",
+                     agent::parseJsonObject(replay.body)["decision"].GetString());
+        const auto receipt = receiptsForLease(job->id, job->leaseId);
+        ASSERT_EQ(200, receipt.status);
+        EXPECT_STREQ("failed",
+                     agent::parseJsonObject(receipt.body)["decision"].GetString());
+        EXPECT_EQ(1, eventCount(flowId, "job.failed"));
+    }
+
+    // Retry scheduled: retry_scheduled / queued, replay adds nothing.
+    {
+        const std::string flowId = submit(2);
+        const auto job = leaseJob("r1");
+        ASSERT_TRUE(job.has_value());
+        const std::string body =
+            "{\"runner_id\":\"r1\",\"lease_id\":\"" + job->leaseId
+            + "\",\"success\":false,\"error\":\"missing output\"}";
+        const auto first = client_->post("/v1/jobs/" + job->id + "/complete", body);
+        ASSERT_EQ(200, first.status) << first.body;
+        auto document = agent::parseJsonObject(first.body);
+        EXPECT_STREQ("retry_scheduled", document["decision"].GetString());
+        EXPECT_STREQ("queued", document["status"].GetString());
+        const auto replay = client_->post("/v1/jobs/" + job->id + "/complete", body);
+        ASSERT_EQ(200, replay.status);
+        EXPECT_STREQ("retry_scheduled",
+                     agent::parseJsonObject(replay.body)["decision"].GetString());
+        const auto receipt = receiptsForLease(job->id, job->leaseId);
+        ASSERT_EQ(200, receipt.status);
+        EXPECT_STREQ("retry_scheduled",
+                     agent::parseJsonObject(receipt.body)["decision"].GetString());
+        EXPECT_EQ(1, eventCount(flowId, "job.retry_scheduled"));
+        const auto detail = client_->get("/v1/flows/" + flowId);
+        ASSERT_TRUE(detail.ok);
+        EXPECT_EQ(1, agent::parseJsonObject(detail.body)["jobs"][0]["attempts"].GetInt());
+    }
 }

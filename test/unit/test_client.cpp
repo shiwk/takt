@@ -313,3 +313,158 @@ TEST(TaktClientTest, WaitReadsALegacyFlowWithoutNamedOutputs)
     EXPECT_EQ("artifact://jobs/legacy/result", result.resultUri);
     server.stop();
 }
+
+TEST(TaktClientTest, WaitRejectsCorruptArtifactStatus)
+{
+    HttpServer server(
+        "127.0.0.1", 0,
+        [](const Request&) {
+            return Response{
+                200,
+                "{\"flow\":{\"status\":\"succeeded\",\"spec\":{}},"
+                "\"jobs\":[{\"status\":\"succeeded\",\"node_id\":\"root\","
+                "\"result_uri\":\"artifact://jobs/root/result\","
+                "\"artifact_status\":\"corrupt\"}]}",
+                "application/json", true};
+        });
+    server.start();
+    takt::sdk::Client client(configFor(server.port()));
+    const takt::sdk::FlowResult result = client.wait("flow-corrupt");
+    EXPECT_FALSE(result.ok);
+    EXPECT_EQ("artifact_status: corrupt", result.error);
+    server.stop();
+}
+
+TEST(TaktClientTest, LooksUpAFlowByBusinessKey)
+{
+    HttpServer server(
+        "127.0.0.1", 0,
+        [](const Request& request) {
+            if (request.target == "/v1/flows?key=round%2Fsector")
+                return Response{200, "{\"id\":\"flow-9\",\"status\":\"running\"}",
+                                "application/json", true};
+            return Response{404, "{}", "application/json", true};
+        });
+    server.start();
+    takt::sdk::Client client(configFor(server.port()));
+    const auto found = client.lookup("round/sector");
+    ASSERT_TRUE(found.ok) << found.error;
+    EXPECT_EQ("flow-9", found.flowId);
+    EXPECT_EQ("running", found.status);
+    const auto missing = client.lookup("missing");
+    EXPECT_FALSE(missing.ok);
+    server.stop();
+}
+
+TEST(TaktClientTest, DoesNotAdoptOldFlowAfterUnconfirmedSubmit)
+{
+    std::atomic<int> posts{0};
+    std::atomic<int> lookups{0};
+    HttpServer server(
+        "127.0.0.1", 0,
+        [&posts, &lookups](const Request& request) {
+            if (request.method == "POST" && request.target == "/v1/flows") {
+                posts.fetch_add(1);
+                return Response{503, "{}", "application/json", true};
+            }
+            if (request.method == "GET"
+                && request.target.find("/v1/flows?key=") == 0) {
+                lookups.fetch_add(1);
+                return Response{200, "{\"id\":\"flow-found\",\"status\":\"queued\"}",
+                                "application/json", true};
+            }
+            return Response{404, "{}", "application/json", true};
+        });
+    server.start();
+    takt::sdk::Client client(configFor(server.port()));
+    const auto result = client.submit(
+        "report", "artifact://inputs/prompt.md", "round/key");
+    EXPECT_FALSE(result.ok);
+    EXPECT_EQ(2, posts.load());
+    EXPECT_EQ(0, lookups.load());
+    server.stop();
+}
+
+TEST(TaktClientTest, SubmitFlowAlsoPreservesUnconfirmedState)
+{
+    std::atomic<int> posts{0};
+    HttpServer server(
+        "127.0.0.1", 0,
+        [&posts](const Request& request) {
+            if (request.method == "POST" && request.target == "/v1/flows") {
+                if (posts.fetch_add(1) == 0)
+                    return Response{503, "{}", "application/json", true};
+                return Response{201, "{\"id\":\"flow-dag\"}",
+                                "application/json", true};
+            }
+            return Response{404, "{}", "application/json", true};
+        });
+    server.start();
+    takt::sdk::Client client(configFor(server.port()));
+    takt::sdk::FlowSpec spec;
+    spec.name = "dag";
+    takt::sdk::FlowNodeSpec node;
+    node.id = "root";
+    node.agentId = "worker";
+    spec.nodes = {node};
+    const auto result = client.submitFlow(spec, "dag/key");
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_EQ("flow-dag", result.flowId);
+    EXPECT_EQ(2, posts.load());
+    server.stop();
+}
+
+TEST(TaktClientTest, PreservesAConflictWithoutLookingUpAnotherRequest)
+{
+    std::atomic<int> lookupCalls{0};
+    HttpServer server(
+        "127.0.0.1", 0,
+        [&lookupCalls](const Request& request) {
+            if (request.method == "POST" && request.target == "/v1/flows")
+                return Response{409, "{\"error\":\"idempotency key was already used with a different request\"}",
+                                "application/json", true};
+            lookupCalls.fetch_add(1);
+            return Response{200, "{\"id\":\"wrong-flow\",\"status\":\"queued\"}",
+                            "application/json", true};
+        });
+    server.start();
+    takt::sdk::Client client(configFor(server.port()));
+    const auto result = client.submit(
+        "report", "artifact://inputs/prompt.md", "round/key");
+    EXPECT_FALSE(result.ok);
+    EXPECT_NE(std::string::npos, result.error.find("HTTP 409"));
+    EXPECT_EQ(0, lookupCalls.load());
+    server.stop();
+}
+
+TEST(TaktClientTest, RetriesTheSameRequestAfterAnUncertainSubmit)
+{
+    std::atomic<int> posts{0};
+    std::atomic<int> lookups{0};
+    HttpServer server(
+        "127.0.0.1", 0,
+        [&posts, &lookups](const Request& request) {
+            if (request.method == "POST" && request.target == "/v1/flows") {
+                if (posts.fetch_add(1) == 0)
+                    return Response{503, "{}", "application/json", true};
+                return Response{201, "{\"id\":\"flow-retry\"}",
+                                "application/json", true};
+            }
+            if (request.method == "GET"
+                && request.target.find("/v1/flows?key=") == 0) {
+                lookups.fetch_add(1);
+                return Response{200, "{\"id\":\"flow-lookup\",\"status\":\"queued\"}",
+                                "application/json", true};
+            }
+            return Response{404, "{}", "application/json", true};
+        });
+    server.start();
+    takt::sdk::Client client(configFor(server.port()));
+    const auto result = client.submit(
+        "report", "artifact://inputs/prompt.md", "round/key");
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_EQ("flow-retry", result.flowId);
+    EXPECT_EQ(2, posts.load());
+    EXPECT_EQ(0, lookups.load());
+    server.stop();
+}

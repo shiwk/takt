@@ -3,6 +3,7 @@
 #include "takt/agent/scheduler.hpp"
 #include "takt/agent/sqlite_store.hpp"
 #include "takt/controller/controller.hpp"
+#include <sqlite3.h>
 
 #include <unistd.h>
 
@@ -119,9 +120,9 @@ TEST_F(SqliteStoreTest, ConditionalLeaseOperations)
     EXPECT_FALSE(store.tryMarkRunning("job-1", "runner-2", "lease-2", 1000, 100));
     EXPECT_TRUE(store.tryHeartbeatJob("job-1", "runner-1", "lease-1", 1050, 100));
     EXPECT_TRUE(store.tryCompleteJob("job-1", "runner-1", "lease-1", true,
-                                     "artifact://result", {}, {}, "", "", 1100));
+                                     "artifact://result", "", -1, {}, {}, {}, "", 0, "", 1100, Event{}, false));
     EXPECT_FALSE(store.tryCompleteJob("job-1", "runner-1", "lease-1", true,
-                                      "artifact://again", {}, {}, "", "", 1100));
+                                      "artifact://again", "", -1, {}, {}, {}, "", 0, "", 1100, Event{}, false));
 
     const auto job = store.getJob("job-1");
     ASSERT_TRUE(job.has_value());
@@ -215,10 +216,10 @@ TEST_F(SqliteStoreTest, TickReplaysCompletionAfterPartialWrite)
     ASSERT_EQ(1u, claimed.size());
     ASSERT_TRUE(store->tryCompleteJob(
         claimed[0].id, "runner-1", claimed[0].leaseId,
-        true, "artifact://root", {}, {}, "", "", 1000));
+        true, "artifact://root", "", -1, {}, {}, {}, "", 0, "", 1000, Event{}, false));
 
-    // Simulate a crash after the job write but before promotion/flow status.
-    scheduler.tick();
+    // Simulate a crash after the job write; startup recovery replays it.
+    scheduler.recover();
 
     const auto jobs = store->listJobs(flow.id);
     ASSERT_EQ(2u, jobs.size());
@@ -441,4 +442,41 @@ TEST_F(SqliteStoreTest, IdempotencyDigestIsPersisted)
 }
 
 } // namespace
+
+TEST_F(SqliteStoreTest, StatusQueriesUseIndexesInsteadOfFullScans)
+{
+    {
+        SqliteStateStore store(path_);
+        ASSERT_TRUE(store.ok());
+        Flow flow;
+        flow.id = "flow-1";
+        flow.spec.name = "index";
+        flow.spec.nodes.push_back(
+            FlowNode{"node-1", "agent-1", {}, "fake://input", {}, {}, {}, 0, 0});
+        store.createFlow(flow);
+        store.createJob(makeJob("job-1"));
+    }
+    sqlite3* db = nullptr;
+    ASSERT_EQ(SQLITE_OK, sqlite3_open(path_.c_str(), &db));
+    const char* queries[] = {
+        "EXPLAIN QUERY PLAN SELECT job_json FROM job WHERE status='running'",
+        "EXPLAIN QUERY PLAN SELECT job_json FROM job WHERE status='failed'",
+        "EXPLAIN QUERY PLAN SELECT job_json FROM job WHERE status='queued' AND available_at_ms <= 100",
+        "EXPLAIN QUERY PLAN SELECT flow_json FROM flow WHERE status IN ('queued','running')",
+    };
+    for (const char* sql : queries) {
+        sqlite3_stmt* stmt = nullptr;
+        ASSERT_EQ(SQLITE_OK, sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr));
+        bool usedIndex = false;
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            const unsigned char* detail = sqlite3_column_text(stmt, 3);
+            if (detail && std::string(reinterpret_cast<const char*>(detail))
+                              .find("USING INDEX") != std::string::npos)
+                usedIndex = true;
+        }
+        sqlite3_finalize(stmt);
+        EXPECT_TRUE(usedIndex) << sql;
+    }
+    sqlite3_close(db);
+}
 } // namespace takt::agent

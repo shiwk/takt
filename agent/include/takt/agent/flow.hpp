@@ -67,4 +67,10 @@ struct ValidationResult {
 // references to agents that are not in the registry.
 ValidationResult validateFlow(const FlowSpec& spec, const AgentRegistry& registry);
 
+// Shared output-name -> artifact-key segment rule. Both submission validation
+// and the runner use this mapping so collisions are caught before execution.
+std::string outputArtifactSegment(const std::string& name);
+bool validateOutputNames(const std::vector<std::string>& names,
+                         std::string& error);
+
 } // namespace takt::agent

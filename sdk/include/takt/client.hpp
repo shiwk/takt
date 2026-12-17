@@ -71,7 +71,16 @@ struct FlowResult {
     // declares outputs, outputs is the authoritative result per output name.
     std::string resultUri;
     std::map<std::string, std::string> outputs;
+    // Worst integrity status across adopted job artifacts.
+    std::string artifactStatus;
     std::string error;
+    // HTTP status of the last submit attempt (0 for transport failure).
+    int httpStatus = 0;
+    // The request may or may not have been accepted; keep the intent
+    // recoverable and retry only with the same idempotency key and payload.
+    bool unconfirmed = false;
+    // The controller explicitly rejected the request (non-transient 4xx).
+    bool rejected = false;
 };
 
 // Blocking Takt control-plane client intended for worker threads, CLI tools
@@ -89,11 +98,18 @@ public:
     FlowResult submit(const std::string& flowName,
                       const std::string& promptRef,
                       const std::string& idempotencyKey = "");
+    // Replays an exact flow request body that was persisted earlier. The
+    // idempotency key argument is used only to decide whether a transient
+    // failure may be retried once with the identical body.
+    FlowResult submitRequest(const std::string& body,
+                             const std::string& idempotencyKey);
     // Submits a multi-node DAG with named inputs, outputs and flow outputs.
     // Agent specs are derived from this client's configuration.
     FlowResult submitFlow(const FlowSpec& spec,
                           const std::string& idempotencyKey = "");
     FlowResult wait(const std::string& flowId);
+    // Recovers the flow id after a lost submit response using the same key.
+    FlowResult lookup(const std::string& idempotencyKey);
 
     static std::string buildFlow(const std::string& flowName,
                                  const std::string& promptRef,

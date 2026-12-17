@@ -66,12 +66,14 @@ std::optional<Job> readJob(sqlite3* db, const std::string& jobId)
 bool writeJob(sqlite3* db, const Job& job)
 {
     sqlite3_stmt* stmt = nullptr;
-    const char* sql = "UPDATE job SET job_json=? WHERE job_id=?";
+    const char* sql = "UPDATE job SET job_json=?, status=?, available_at_ms=? WHERE job_id=?";
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
         throwSqlite(db, "prepare job update");
     const std::string json = toJson(job);
     sqlite3_bind_text(stmt, 1, json.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 2, job.id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, jobStatusName(job.status), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 3, job.availableAtMs);
+    sqlite3_bind_text(stmt, 4, job.id.c_str(), -1, SQLITE_TRANSIENT);
     const bool ok = sqlite3_step(stmt) == SQLITE_DONE;
     sqlite3_finalize(stmt);
     return ok;
@@ -124,6 +126,13 @@ void SqliteStateStore::ensureSchema()
     // Added after the first release; existing rows keep an empty digest and
     // are treated as legacy submissions.
     exec("ALTER TABLE flow_idempotency ADD COLUMN digest TEXT NOT NULL DEFAULT ''");
+    exec("CREATE TABLE IF NOT EXISTS attempt_receipt ("
+         "job_id TEXT NOT NULL,"
+         "lease_id TEXT NOT NULL,"
+         "job_json TEXT NOT NULL,"
+         "PRIMARY KEY(job_id, lease_id))");
+    exec("CREATE TABLE IF NOT EXISTS pending_flow ("
+         "flow_id TEXT PRIMARY KEY)");
     exec("CREATE TABLE IF NOT EXISTS job ("
          "job_id TEXT PRIMARY KEY,"
          "flow_id TEXT NOT NULL,"
@@ -137,6 +146,56 @@ void SqliteStateStore::ensureSchema()
     exec("CREATE TABLE IF NOT EXISTS runner ("
          "runner_id TEXT PRIMARY KEY,"
          "runner_json TEXT NOT NULL)");
+    exec("ALTER TABLE flow ADD COLUMN status TEXT NOT NULL DEFAULT ''");
+    exec("ALTER TABLE job ADD COLUMN status TEXT NOT NULL DEFAULT ''");
+    exec("ALTER TABLE job ADD COLUMN available_at_ms INTEGER NOT NULL DEFAULT 0");
+    exec("CREATE INDEX IF NOT EXISTS idx_job_status_available ON job(status, available_at_ms)");
+    exec("CREATE INDEX IF NOT EXISTS idx_job_flow ON job(flow_id)");
+    exec("CREATE INDEX IF NOT EXISTS idx_flow_status ON flow(status)");
+
+    // Backfill columns for databases created by earlier versions.
+    try {
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db_, "SELECT flow_id, flow_json FROM flow WHERE status=''",
+                               -1, &stmt, nullptr) == SQLITE_OK) {
+            std::vector<std::pair<std::string, std::string>> rows;
+            while (sqlite3_step(stmt) == SQLITE_ROW)
+                rows.emplace_back(textColumn(stmt, 0), textColumn(stmt, 1));
+            sqlite3_finalize(stmt);
+            for (const auto& row : rows) {
+                const Flow flow = flowFromJson(parseJsonObject(row.second));
+                sqlite3_stmt* update = nullptr;
+                if (sqlite3_prepare_v2(db_, "UPDATE flow SET status=? WHERE flow_id=?",
+                                       -1, &update, nullptr) == SQLITE_OK) {
+                    sqlite3_bind_text(update, 1, flowStatusName(flow.status), -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_text(update, 2, row.first.c_str(), -1, SQLITE_TRANSIENT);
+                    sqlite3_step(update);
+                    sqlite3_finalize(update);
+                }
+            }
+        }
+        if (sqlite3_prepare_v2(db_, "SELECT job_id, job_json FROM job WHERE status=''",
+                               -1, &stmt, nullptr) == SQLITE_OK) {
+            std::vector<std::pair<std::string, std::string>> rows;
+            while (sqlite3_step(stmt) == SQLITE_ROW)
+                rows.emplace_back(textColumn(stmt, 0), textColumn(stmt, 1));
+            sqlite3_finalize(stmt);
+            for (const auto& row : rows) {
+                const Job job = jobFromJson(parseJsonObject(row.second));
+                sqlite3_stmt* update = nullptr;
+                if (sqlite3_prepare_v2(db_, "UPDATE job SET status=?, available_at_ms=? WHERE job_id=?",
+                                       -1, &update, nullptr) == SQLITE_OK) {
+                    sqlite3_bind_text(update, 1, jobStatusName(job.status), -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_int64(update, 2, job.availableAtMs);
+                    sqlite3_bind_text(update, 3, row.first.c_str(), -1, SQLITE_TRANSIENT);
+                    sqlite3_step(update);
+                    sqlite3_finalize(update);
+                }
+            }
+        }
+    } catch (const std::exception&) {
+        // Best effort backfill; new writes always populate the columns.
+    }
 }
 
 void SqliteStateStore::createFlow(const Flow& flow)
@@ -146,12 +205,13 @@ void SqliteStateStore::createFlow(const Flow& flow)
         throwSqlite(db_, "create flow");
 
     sqlite3_stmt* stmt = nullptr;
-    const char* sql = "INSERT OR IGNORE INTO flow(flow_id, flow_json) VALUES(?, ?)";
+    const char* sql = "INSERT OR IGNORE INTO flow(flow_id, flow_json, status) VALUES(?, ?, ?)";
     if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK)
         throwSqlite(db_, "prepare flow insert");
     const std::string json = toJson(flow);
     sqlite3_bind_text(stmt, 1, flow.id.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(stmt, 2, json.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 3, flowStatusName(flow.status), -1, SQLITE_TRANSIENT);
     const bool inserted = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db_) > 0;
     sqlite3_finalize(stmt);
     if (!inserted)
@@ -172,12 +232,13 @@ void SqliteStateStore::createFlowBundle(const Flow& flow,
     try {
         sqlite3_stmt* stmt = nullptr;
         if (sqlite3_prepare_v2(
-                db_, "INSERT INTO flow(flow_id, flow_json) VALUES(?, ?)",
+                db_, "INSERT INTO flow(flow_id, flow_json, status) VALUES(?, ?, ?)",
                 -1, &stmt, nullptr) != SQLITE_OK)
             throwSqlite(db_, "prepare flow bundle flow");
         const std::string flowJson = toJson(flow);
         sqlite3_bind_text(stmt, 1, flow.id.c_str(), -1, SQLITE_TRANSIENT);
         sqlite3_bind_text(stmt, 2, flowJson.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 3, flowStatusName(flow.status), -1, SQLITE_TRANSIENT);
         if (sqlite3_step(stmt) != SQLITE_DONE) {
             sqlite3_finalize(stmt);
             throwSqlite(db_, "insert flow bundle flow");
@@ -203,13 +264,15 @@ void SqliteStateStore::createFlowBundle(const Flow& flow,
         for (const Job& job : jobs) {
             if (sqlite3_prepare_v2(
                     db_,
-                    "INSERT INTO job(job_id, flow_id, job_json) VALUES(?, ?, ?)",
+                    "INSERT INTO job(job_id, flow_id, job_json, status, available_at_ms) VALUES(?, ?, ?, ?, ?)",
                     -1, &stmt, nullptr) != SQLITE_OK)
                 throwSqlite(db_, "prepare flow bundle job");
             const std::string jobJson = toJson(job);
             sqlite3_bind_text(stmt, 1, job.id.c_str(), -1, SQLITE_TRANSIENT);
             sqlite3_bind_text(stmt, 2, job.flowId.c_str(), -1, SQLITE_TRANSIENT);
             sqlite3_bind_text(stmt, 3, jobJson.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 4, jobStatusName(job.status), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int64(stmt, 5, job.availableAtMs);
             if (sqlite3_step(stmt) != SQLITE_DONE) {
                 sqlite3_finalize(stmt);
                 throwSqlite(db_, "insert flow bundle job");
@@ -289,12 +352,13 @@ void SqliteStateStore::updateFlow(const Flow& flow)
         throwSqlite(db_, "update flow");
 
     sqlite3_stmt* stmt = nullptr;
-    const char* sql = "UPDATE flow SET flow_json=? WHERE flow_id=?";
+    const char* sql = "UPDATE flow SET flow_json=?, status=? WHERE flow_id=?";
     if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK)
         throwSqlite(db_, "prepare flow update");
     const std::string json = toJson(flow);
     sqlite3_bind_text(stmt, 1, json.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 2, flow.id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, flowStatusName(flow.status), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 3, flow.id.c_str(), -1, SQLITE_TRANSIENT);
     const bool updated = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db_) > 0;
     sqlite3_finalize(stmt);
     if (!updated)
@@ -365,13 +429,15 @@ void SqliteStateStore::createJob(const Job& job)
         throwSqlite(db_, "create job");
 
     sqlite3_stmt* stmt = nullptr;
-    const char* sql = "INSERT OR IGNORE INTO job(job_id, flow_id, job_json) VALUES(?, ?, ?)";
+    const char* sql = "INSERT OR IGNORE INTO job(job_id, flow_id, job_json, status, available_at_ms) VALUES(?, ?, ?, ?, ?)";
     if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK)
         throwSqlite(db_, "prepare job insert");
     const std::string json = toJson(job);
     sqlite3_bind_text(stmt, 1, job.id.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(stmt, 2, job.flowId.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(stmt, 3, json.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 4, jobStatusName(job.status), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 5, job.availableAtMs);
     const bool inserted = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db_) > 0;
     sqlite3_finalize(stmt);
     if (!inserted)
@@ -444,6 +510,70 @@ std::vector<Job> SqliteStateStore::listJobs(const std::string& flowId) const
     return jobs;
 }
 
+namespace {
+std::vector<Job> queryJobsByStatus(sqlite3* db, const char* sql, Timestamp nowMs)
+{
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        throwSqlite(db, "prepare job status filter");
+    if (nowMs >= 0)
+        sqlite3_bind_int64(stmt, 1, nowMs);
+    std::vector<Job> jobs;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        const auto document = parseJsonObject(textColumn(stmt, 0));
+        jobs.push_back(jobFromJson(document));
+    }
+    sqlite3_finalize(stmt);
+    return jobs;
+}
+} // namespace
+
+std::vector<Job> SqliteStateStore::listRunningJobs() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_)
+        throwSqlite(db_, "list running jobs");
+    return queryJobsByStatus(db_, "SELECT job_json FROM job WHERE status='running'", -1);
+}
+
+std::vector<Job> SqliteStateStore::listFailedJobs() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_)
+        throwSqlite(db_, "list failed jobs");
+    return queryJobsByStatus(db_, "SELECT job_json FROM job WHERE status='failed'", -1);
+}
+
+std::vector<Job> SqliteStateStore::listQueuedJobs(Timestamp nowMs) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_)
+        throwSqlite(db_, "list queued jobs");
+    return queryJobsByStatus(
+        db_,
+        "SELECT job_json FROM job WHERE status='queued' AND available_at_ms <= ?",
+        nowMs);
+}
+
+std::vector<Flow> SqliteStateStore::listNonTerminalFlows() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_)
+        throwSqlite(db_, "list active flows");
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_,
+            "SELECT flow_json FROM flow WHERE status IN ('queued','running')",
+            -1, &stmt, nullptr) != SQLITE_OK)
+        throwSqlite(db_, "prepare flow filter");
+    std::vector<Flow> flows;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        const auto document = parseJsonObject(textColumn(stmt, 0));
+        flows.push_back(flowFromJson(document));
+    }
+    sqlite3_finalize(stmt);
+    return flows;
+}
+
 bool SqliteStateStore::tryMarkRunning(const std::string& jobId,
                                       const std::string& runnerId,
                                       const std::string& leaseId,
@@ -488,11 +618,17 @@ bool SqliteStateStore::tryCompleteJob(const std::string& jobId,
                                       const std::string& leaseId,
                                       bool success,
                                       const std::string& resultUri,
+                                      const std::string& resultSha256,
+                                      std::int64_t resultSize,
                                       const std::map<std::string, std::string>& outputs,
                                       const std::map<std::string, std::string>& outputHashes,
+                                      const std::map<std::string, std::int64_t>& outputSizes,
                                       const std::string& completionDigest,
+                                      Timestamp retryAvailableAtMs,
                                       const std::string& error,
-                                      Timestamp nowMs)
+                                      Timestamp nowMs,
+                                      const Event& completionEvent,
+                                      bool markFlowPending)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!db_)
@@ -509,13 +645,26 @@ bool SqliteStateStore::tryCompleteJob(const std::string& jobId,
             return false;
         }
         Job job = *stored;
-        job.status = success ? JobStatus::Succeeded : JobStatus::Failed;
+        if (success) {
+            job.status = JobStatus::Succeeded;
+        } else if (retryAvailableAtMs > 0) {
+            // Failure and the next run time land in the same transaction.
+            job.status = JobStatus::Queued;
+        } else {
+            job.status = JobStatus::Failed;
+        }
         job.resultUri = success ? resultUri : std::string{};
+        job.resultSha256 = success ? resultSha256 : std::string{};
+        job.resultSize = success ? resultSize : -1;
         job.outputs = success ? outputs : std::map<std::string, std::string>{};
         job.outputHashes = success ? outputHashes : std::map<std::string, std::string>{};
-        job.completionDigest = completionDigest;
+        job.outputSizes = success ? outputSizes : std::map<std::string, std::int64_t>{};
+        job.completionDigest = (!success && retryAvailableAtMs > 0)
+            ? std::string{} : completionDigest;
         job.error = success ? std::string{} : error;
-        job.finishedAtMs = nowMs;
+        job.finishedAtMs = success || retryAvailableAtMs == 0 ? nowMs : 0;
+        job.availableAtMs = (!success && retryAvailableAtMs > 0)
+            ? retryAvailableAtMs : job.availableAtMs;
         job.updatedAtMs = nowMs;
         job.leaseOwner.clear();
         job.completedLeaseId = leaseId;
@@ -523,6 +672,71 @@ bool SqliteStateStore::tryCompleteJob(const std::string& jobId,
         job.leaseExpiresAtMs = 0;
         if (!writeJob(db_, job))
             throwSqlite(db_, "write completed job");
+        {
+            sqlite3_stmt* receipt = nullptr;
+            if (sqlite3_prepare_v2(
+                    db_,
+                    "INSERT OR IGNORE INTO attempt_receipt(job_id, lease_id, job_json) "
+                    "VALUES(?, ?, ?)",
+                    -1, &receipt, nullptr) != SQLITE_OK)
+                throwSqlite(db_, "prepare attempt receipt");
+            sqlite3_bind_text(receipt, 1, jobId.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(receipt, 2, leaseId.c_str(), -1, SQLITE_TRANSIENT);
+            Job receiptJob = job;
+            receiptJob.completionDigest = completionDigest;
+            const std::string jobJson = toJson(receiptJob);
+            sqlite3_bind_text(receipt, 3, jobJson.c_str(), -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(receipt) != SQLITE_DONE) {
+                sqlite3_finalize(receipt);
+                throwSqlite(db_, "insert attempt receipt");
+            }
+            sqlite3_finalize(receipt);
+        }
+        if (!completionEvent.id.empty()) {
+            sqlite3_stmt* eventStmt = nullptr;
+            if (sqlite3_prepare_v2(
+                    db_, "INSERT INTO event(flow_id, event_json) VALUES(?, ?)",
+                    -1, &eventStmt, nullptr) != SQLITE_OK)
+                throwSqlite(db_, "prepare completion event");
+            Event storedEvent = completionEvent;
+            storedEvent.seq = 0;
+            const std::string eventJson = toJson(storedEvent);
+            sqlite3_bind_text(eventStmt, 1, storedEvent.flowId.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(eventStmt, 2, eventJson.c_str(), -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(eventStmt) != SQLITE_DONE) {
+                sqlite3_finalize(eventStmt);
+                throwSqlite(db_, "insert completion event");
+            }
+            sqlite3_finalize(eventStmt);
+            const std::uint64_t seq = static_cast<std::uint64_t>(
+                sqlite3_last_insert_rowid(db_));
+            storedEvent.seq = seq;
+            const std::string storedJson = toJson(storedEvent);
+            if (sqlite3_prepare_v2(
+                    db_, "UPDATE event SET event_json=? WHERE seq=?",
+                    -1, &eventStmt, nullptr) != SQLITE_OK)
+                throwSqlite(db_, "prepare completion event update");
+            sqlite3_bind_text(eventStmt, 1, storedJson.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int64(eventStmt, 2, static_cast<sqlite3_int64>(seq));
+            if (sqlite3_step(eventStmt) != SQLITE_DONE) {
+                sqlite3_finalize(eventStmt);
+                throwSqlite(db_, "update completion event");
+            }
+            sqlite3_finalize(eventStmt);
+        }
+        if (markFlowPending) {
+            sqlite3_stmt* pending = nullptr;
+            if (sqlite3_prepare_v2(
+                    db_, "INSERT OR IGNORE INTO pending_flow(flow_id) VALUES(?)",
+                    -1, &pending, nullptr) != SQLITE_OK)
+                throwSqlite(db_, "prepare pending flow");
+            sqlite3_bind_text(pending, 1, job.flowId.c_str(), -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(pending) != SQLITE_DONE) {
+                sqlite3_finalize(pending);
+                throwSqlite(db_, "insert pending flow");
+            }
+            sqlite3_finalize(pending);
+        }
         if (!exec("COMMIT"))
             throwSqlite(db_, "commit complete");
         return true;
@@ -554,6 +768,7 @@ bool SqliteStateStore::tryHeartbeatJob(const std::string& jobId,
         }
         Job job = *stored;
         job.leaseExpiresAtMs = nowMs + leaseMs;
+        ++job.leaseRenewSeq;
         job.updatedAtMs = nowMs;
         if (!writeJob(db_, job))
             throwSqlite(db_, "write heartbeat job");
@@ -598,6 +813,81 @@ bool SqliteStateStore::tryReclaimExpired(const std::string& jobId,
         exec("ROLLBACK");
         throw;
     }
+}
+
+bool SqliteStateStore::findAttemptReceipt(const std::string& jobId,
+                                          const std::string& leaseId,
+                                          Job& out) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_)
+        throwSqlite(db_, "find attempt receipt");
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(
+            db_,
+            "SELECT job_json FROM attempt_receipt WHERE job_id=? AND lease_id=?",
+            -1, &stmt, nullptr) != SQLITE_OK)
+        throwSqlite(db_, "prepare receipt read");
+    sqlite3_bind_text(stmt, 1, jobId.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, leaseId.c_str(), -1, SQLITE_TRANSIENT);
+    bool found = false;
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+        out = jobFromJson(parseJsonObject(textColumn(stmt, 0)));
+        found = true;
+    }
+    sqlite3_finalize(stmt);
+    return found;
+}
+
+void SqliteStateStore::markFlowPending(const std::string& flowId)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_)
+        throwSqlite(db_, "mark pending flow");
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(
+            db_, "INSERT OR IGNORE INTO pending_flow(flow_id) VALUES(?)",
+            -1, &stmt, nullptr) != SQLITE_OK)
+        throwSqlite(db_, "prepare pending flow");
+    sqlite3_bind_text(stmt, 1, flowId.c_str(), -1, SQLITE_TRANSIENT);
+    if (sqlite3_step(stmt) != SQLITE_DONE) {
+        sqlite3_finalize(stmt);
+        throwSqlite(db_, "insert pending flow");
+    }
+    sqlite3_finalize(stmt);
+}
+
+std::vector<std::string> SqliteStateStore::listPendingFlows() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_)
+        throwSqlite(db_, "list pending flows");
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(
+            db_, "SELECT flow_id FROM pending_flow", -1, &stmt, nullptr) != SQLITE_OK)
+        throwSqlite(db_, "prepare pending flow list");
+    std::vector<std::string> flows;
+    while (sqlite3_step(stmt) == SQLITE_ROW)
+        flows.push_back(textColumn(stmt, 0));
+    sqlite3_finalize(stmt);
+    return flows;
+}
+
+void SqliteStateStore::clearFlowPending(const std::string& flowId)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_)
+        throwSqlite(db_, "clear pending flow");
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(
+            db_, "DELETE FROM pending_flow WHERE flow_id=?", -1, &stmt, nullptr) != SQLITE_OK)
+        throwSqlite(db_, "prepare pending flow delete");
+    sqlite3_bind_text(stmt, 1, flowId.c_str(), -1, SQLITE_TRANSIENT);
+    if (sqlite3_step(stmt) != SQLITE_DONE) {
+        sqlite3_finalize(stmt);
+        throwSqlite(db_, "delete pending flow");
+    }
+    sqlite3_finalize(stmt);
 }
 
 void SqliteStateStore::appendEvent(const Event& event)

@@ -9,7 +9,9 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <iterator>
 #include <set>
@@ -75,6 +77,25 @@ std::vector<std::string> splitPath(const std::string& path)
     return segments;
 }
 
+std::string percentDecode(const std::string& value)
+{
+    std::string result;
+    for (std::size_t i = 0; i < value.size(); ++i) {
+        if (value[i] == '%' && i + 2 < value.size()) {
+            const std::string hex = value.substr(i + 1, 2);
+            char* end = nullptr;
+            const long byte = std::strtol(hex.c_str(), &end, 16);
+            if (end && *end == '\0') {
+                result.push_back(static_cast<char>(byte));
+                i += 2;
+                continue;
+            }
+        }
+        result.push_back(value[i]);
+    }
+    return result;
+}
+
 std::string queryParam(const std::string& query, const std::string& key)
 {
     std::size_t start = 0;
@@ -104,6 +125,33 @@ std::string jobsArray(const std::vector<Job>& jobs)
     return body;
 }
 
+std::string jobsWithIntegrity(
+    const std::vector<Job>& jobs,
+    const std::function<std::string(const Job&)>& statusFor)
+{
+    std::string body = "[";
+    for (std::size_t i = 0; i < jobs.size(); ++i) {
+        if (i > 0)
+            body += ',';
+        rapidjson::Document parsed;
+        parsed.Parse(agent::toJson(jobs[i]).c_str());
+        if (!parsed.HasParseError() && parsed.IsObject()) {
+            parsed.AddMember("artifact_status",
+                             rapidjson::Value(statusFor(jobs[i]).c_str(),
+                                              parsed.GetAllocator()),
+                             parsed.GetAllocator());
+            rapidjson::StringBuffer buffer;
+            rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+            parsed.Accept(writer);
+            body.append(buffer.GetString(), buffer.GetSize());
+        } else {
+            body += agent::toJson(jobs[i]);
+        }
+    }
+    body += ']';
+    return body;
+}
+
 std::string waitingArray(const std::vector<agent::WaitingJob>& waiting)
 {
     std::string body = "[";
@@ -116,6 +164,66 @@ std::string waitingArray(const std::vector<agent::WaitingJob>& waiting)
             + ",\"reason\":" + quote(waiting[i].reason) + "}";
     }
     body += ']';
+    return body;
+}
+
+std::string stringMapJson(const std::map<std::string, std::string>& values)
+{
+    std::string body = "{";
+    bool first = true;
+    for (const auto& entry : values) {
+        if (!first)
+            body += ',';
+        first = false;
+        body += quote(entry.first) + ":" + quote(entry.second);
+    }
+    return body + "}";
+}
+
+std::string int64MapJson(const std::map<std::string, std::int64_t>& values)
+{
+    std::string body = "{";
+    bool first = true;
+    for (const auto& entry : values) {
+        if (!first)
+            body += ',';
+        first = false;
+        body += quote(entry.first) + ":" + std::to_string(entry.second);
+    }
+    return body + "}";
+}
+
+std::string receiptDecision(const agent::Job& job)
+{
+    if (job.status == agent::JobStatus::Succeeded)
+        return "accepted";
+    if (job.status == agent::JobStatus::Queued)
+        return "retry_scheduled";
+    return "failed";
+}
+
+// Identical decision body for POST /complete and GET /receipt so the normal
+// response and a later receipt lookup cannot disagree.
+std::string receiptJson(const agent::Job& job,
+                        const std::string& leaseId,
+                        bool includeAccepted)
+{
+    std::string body = "{";
+    if (includeAccepted)
+        body += "\"accepted\":true,";
+    body += "\"job_id\":" + quote(job.id)
+        + ",\"lease_id\":" + quote(leaseId)
+        + ",\"decision\":" + quote(receiptDecision(job))
+        + ",\"status\":" + quote(agent::jobStatusName(job.status))
+        + ",\"result_uri\":" + quote(job.resultUri)
+        + ",\"result_sha256\":" + quote(job.resultSha256)
+        + ",\"result_size\":" + std::to_string(job.resultSize)
+        + ",\"outputs\":" + stringMapJson(job.outputs)
+        + ",\"output_hashes\":" + stringMapJson(job.outputHashes)
+        + ",\"output_sizes\":" + int64MapJson(job.outputSizes)
+        + ",\"completion_digest\":" + quote(job.completionDigest)
+        + ",\"error\":" + quote(job.error)
+        + "}";
     return body;
 }
 
@@ -201,7 +309,7 @@ std::string verifyArtifact(const std::string& root,
     // Result keys written by the runner are jobs/<job>/<lease>/result.json.
     // Do not let one job adopt another job's artifact under that layout.
     static const std::string jobsPrefix = "jobs/";
-    if (key.rfind(jobsPrefix, 0) == 0) {
+    if (!jobId.empty() && key.rfind(jobsPrefix, 0) == 0) {
         const std::string rest = key.substr(jobsPrefix.size());
         const std::size_t firstSlash = rest.find('/');
         const std::string ownerJob = rest.substr(0, firstSlash);
@@ -268,6 +376,15 @@ Controller::Controller(Config config,
         [this](const std::string& uri, std::string& sha256, std::int64_t& size) {
             return artifactDigest(config_.artifactDir, uri, sha256, size);
         });
+    scheduler_->setArtifactInputValidator(
+        [this](const std::string& uri, const std::string& sha256,
+               std::int64_t size) -> std::string {
+            if (uri.rfind("artifact://", 0) != 0)
+                return {};
+            if (sha256.empty())
+                return "artifact has no verified hash";
+            return verifyArtifact(config_.artifactDir, uri, sha256, size, "", "");
+        });
 
     if (!config_.artifactDir.empty()) {
         std::error_code error;
@@ -296,6 +413,7 @@ void Controller::start()
     if (running_.load())
         return;
 
+    scheduler_->recover();
     server_->start();
     running_.store(true);
     for (const std::string& issue : verifyAdoptedArtifacts())
@@ -333,6 +451,7 @@ std::vector<std::string> Controller::verifyAdoptedArtifacts() const
         std::string uri;
         std::set<std::string> names;
         std::set<std::string> hashes;
+        std::set<std::int64_t> sizes;
     };
     for (const Job& job : store_->listJobs()) {
         std::map<std::string, ExpectedArtifact> byUri;
@@ -340,6 +459,10 @@ std::vector<std::string> Controller::verifyAdoptedArtifacts() const
             ExpectedArtifact& entry = byUri[job.resultUri];
             entry.uri = job.resultUri;
             entry.names.insert("result");
+            if (!job.resultSha256.empty())
+                entry.hashes.insert(job.resultSha256);
+            if (job.resultSize >= 0)
+                entry.sizes.insert(job.resultSize);
         }
         for (const auto& output : job.outputs) {
             ExpectedArtifact& entry = byUri[output.second];
@@ -348,6 +471,9 @@ std::vector<std::string> Controller::verifyAdoptedArtifacts() const
             const auto hash = job.outputHashes.find(output.first);
             if (hash != job.outputHashes.end() && !hash->second.empty())
                 entry.hashes.insert(hash->second);
+            const auto size = job.outputSizes.find(output.first);
+            if (size != job.outputSizes.end() && size->second >= 0)
+                entry.sizes.insert(size->second);
         }
         for (const auto& item : byUri) {
             const std::string& uri = item.first;
@@ -360,8 +486,8 @@ std::vector<std::string> Controller::verifyAdoptedArtifacts() const
             std::string label;
             for (const std::string& name : item.second.names)
                 label += (label.empty() ? "" : ",") + name;
-            if (item.second.hashes.size() > 1) {
-                issues.push_back("conflicting expected hashes for adopted artifact "
+            if (item.second.hashes.size() > 1 || item.second.sizes.size() > 1) {
+                issues.push_back("conflicting expected hashes or sizes for adopted artifact "
                                  + uri + " (job " + job.id + ", output " + label + ")");
                 continue;
             }
@@ -372,16 +498,175 @@ std::vector<std::string> Controller::verifyAdoptedArtifacts() const
                                  + " (job " + job.id + ", output " + label + ")");
                 continue;
             }
-            if (!item.second.hashes.empty()) {
+            if (!item.second.hashes.empty() || !item.second.sizes.empty()) {
                 const std::string body((std::istreambuf_iterator<char>(input)),
                                        std::istreambuf_iterator<char>());
-                if (http::sha256Hex(body) != *item.second.hashes.begin())
+                const bool hashBad = !item.second.hashes.empty()
+                    && http::sha256Hex(body) != *item.second.hashes.begin();
+                const bool sizeBad = !item.second.sizes.empty()
+                    && static_cast<std::int64_t>(body.size())
+                        != *item.second.sizes.begin();
+                if (hashBad || sizeBad)
                     issues.push_back("corrupt adopted artifact " + uri
                                      + " (job " + job.id + ", output " + label + ")");
             }
         }
     }
     return issues;
+}
+
+std::string Controller::artifactStatus(const agent::Job& job) const
+{
+    if (job.status != agent::JobStatus::Succeeded)
+        return "checking";
+    if (config_.artifactDir.empty())
+        return "unverified";
+    bool pendingOutputs = false;
+    if (const auto flow = store_->getFlow(job.flowId)) {
+        for (const auto& node : flow->spec.nodes) {
+            if (node.id != job.nodeId)
+                continue;
+            for (const std::string& name : node.outputs) {
+                if (!job.outputs.count(name))
+                    pendingOutputs = true;
+            }
+            break;
+        }
+    }
+    for (const std::string& name : job.declaredOutputs) {
+        if (!job.outputs.count(name))
+            pendingOutputs = true;
+    }
+
+    struct Expect {
+        std::set<std::string> hashes;
+        std::set<std::int64_t> sizes;
+        bool unverified = false;
+    };
+    std::map<std::string, Expect> expected;
+    std::set<std::string> uris;
+    for (const auto& output : job.outputs) {
+        uris.insert(output.second);
+        Expect& entry = expected[output.second];
+        const auto hash = job.outputHashes.find(output.first);
+        if (hash == job.outputHashes.end() || hash->second.empty())
+            entry.unverified = true;
+        else
+            entry.hashes.insert(hash->second);
+        const auto size = job.outputSizes.find(output.first);
+        if (size != job.outputSizes.end() && size->second >= 0)
+            entry.sizes.insert(size->second);
+    }
+    if (!job.resultUri.empty()) {
+        uris.insert(job.resultUri);
+        Expect& entry = expected[job.resultUri];
+        bool matchedOutput = false;
+        for (const auto& output : job.outputs) {
+            if (output.second == job.resultUri) {
+                matchedOutput = true;
+                break;
+            }
+        }
+        if (!job.resultSha256.empty())
+            entry.hashes.insert(job.resultSha256);
+        else if (!matchedOutput)
+            entry.unverified = true;
+        if (job.resultSize >= 0)
+            entry.sizes.insert(job.resultSize);
+    }
+    if (uris.empty())
+        return pendingOutputs ? "unverified" : "available";
+    std::string worst = pendingOutputs ? "unverified" : "available";
+    auto rank = [](const std::string& status) {
+        if (status == "missing") return 4;
+        if (status == "corrupt") return 3;
+        if (status == "unverified") return 2;
+        return 1;
+    };
+    for (const std::string& uri : uris) {
+        static const std::string prefix = "artifact://";
+        std::string status = "available";
+        const Expect& entry = expected[uri];
+        if (uri.rfind(prefix, 0) != 0) {
+            status = "unverified";
+        } else if (entry.hashes.size() > 1 || entry.sizes.size() > 1) {
+            status = "corrupt";
+        } else if (entry.hashes.empty() || entry.unverified) {
+            status = "unverified";
+        } else {
+            const std::string key = uri.substr(prefix.size());
+            std::ifstream input(artifactPath(config_.artifactDir, key),
+                                std::ios::binary);
+            if (!input) {
+                status = "missing";
+            } else {
+                const std::string body((std::istreambuf_iterator<char>(input)),
+                                       std::istreambuf_iterator<char>());
+                const bool sizeMismatch = !entry.sizes.empty()
+                    && static_cast<std::int64_t>(body.size()) != *entry.sizes.begin();
+                const bool hashMismatch =
+                    http::sha256Hex(body) != *entry.hashes.begin();
+                status = (sizeMismatch || hashMismatch) ? "corrupt" : "available";
+            }
+        }
+        if (rank(status) > rank(worst))
+            worst = status;
+    }
+    return worst;
+}
+
+std::string Controller::artifactAvailabilityError(const std::string& key) const
+{
+    const std::string uri = "artifact://" + key;
+    bool adopted = false;
+    bool unverified = false;
+    std::set<std::string> hashes;
+    std::set<std::int64_t> sizes;
+    for (const Job& job : store_->listJobs()) {
+        bool matchedOutput = false;
+        for (const auto& output : job.outputs) {
+            if (output.second != uri)
+                continue;
+            adopted = true;
+            matchedOutput = true;
+            const auto hash = job.outputHashes.find(output.first);
+            if (hash == job.outputHashes.end() || hash->second.empty())
+                unverified = true;
+            else
+                hashes.insert(hash->second);
+            const auto size = job.outputSizes.find(output.first);
+            if (size != job.outputSizes.end() && size->second >= 0)
+                sizes.insert(size->second);
+        }
+        if (job.resultUri == uri) {
+            adopted = true;
+            if (!job.resultSha256.empty())
+                hashes.insert(job.resultSha256);
+            else if (!matchedOutput)
+                unverified = true;
+            if (job.resultSize >= 0)
+                sizes.insert(job.resultSize);
+        }
+    }
+    if (!adopted)
+        return {};
+    if (unverified || hashes.empty())
+        return "artifact has no verified hash";
+    if (hashes.size() > 1)
+        return "artifact has conflicting recorded hashes";
+    if (sizes.size() > 1)
+        return "artifact has conflicting recorded sizes";
+    std::ifstream input(artifactPath(config_.artifactDir, key), std::ios::binary);
+    if (!input)
+        return {};
+    const std::string body((std::istreambuf_iterator<char>(input)),
+                           std::istreambuf_iterator<char>());
+    if (!sizes.empty()
+        && static_cast<std::int64_t>(body.size()) != *sizes.begin())
+        return "artifact corrupt";
+    if (http::sha256Hex(body) != *hashes.begin())
+        return "artifact corrupt";
+    return {};
 }
 
 std::size_t Controller::pruneArtifacts(std::chrono::seconds retention)
@@ -534,6 +819,9 @@ http::Response Controller::handle(const http::Request& request)
             }
 
             if (request.method == "GET") {
+                const std::string integrity = artifactAvailabilityError(key);
+                if (!integrity.empty())
+                    return errorResponse(409, integrity);
                 std::ifstream input(path, std::ios::binary);
                 if (!input)
                     return errorResponse(404, "artifact not found");
@@ -569,6 +857,17 @@ http::Response Controller::handle(const http::Request& request)
         }
 
         if (segments.size() == 2 && segments[0] == "v1" && segments[1] == "flows"
+            && request.method == "GET") {
+            const std::string key = percentDecode(queryParam(target.second, "key"));
+            if (key.empty())
+                return errorResponse(400, "key is required");
+            const auto flow = store_->findFlowByIdempotencyKey(key);
+            if (!flow)
+                return errorResponse(404, "flow not found for key");
+            return jsonResponse(200, agent::toJson(*flow));
+        }
+
+        if (segments.size() == 2 && segments[0] == "v1" && segments[1] == "flows"
             && request.method == "POST") {
             const rapidjson::Document document = agent::parseJsonObject(request.body);
             const agent::SubmitRequest submit = agent::submitRequestFromJson(document);
@@ -587,7 +886,10 @@ http::Response Controller::handle(const http::Request& request)
                 return jsonResponse(
                     200,
                     "{\"flow\":" + agent::toJson(*flow)
-                        + ",\"jobs\":" + jobsArray(scheduler_->listJobs(flowId)) + "}");
+                        + ",\"jobs\":" + jobsWithIntegrity(
+                            scheduler_->listJobs(flowId),
+                            [this](const Job& job) { return artifactStatus(job); })
+                        + "}");
             }
 
             if (segments.size() == 4 && segments[3] == "events"
@@ -715,14 +1017,36 @@ http::Response Controller::handle(const http::Request& request)
                 return errorResponse(400, "lease_id is required");
 
             agent::Timestamp leaseExpiresAtMs = 0;
+            int renewSeq = 0;
             if (!scheduler_->heartbeatJob(
-                    segments[2], runnerId, leaseId, &leaseExpiresAtMs))
+                    segments[2], runnerId, leaseId, &leaseExpiresAtMs, &renewSeq))
                 return errorResponse(409, "lease is no longer valid");
             return jsonResponse(
                 200,
                 "{\"accepted\":true,\"lease_id\":" + quote(leaseId)
                     + ",\"lease_expires_at_ms\":"
-                    + std::to_string(leaseExpiresAtMs) + "}");
+                    + std::to_string(leaseExpiresAtMs)
+                    + ",\"renew_seq\":" + std::to_string(renewSeq) + "}");
+        }
+
+        if (segments.size() == 4 && segments[0] == "v1" && segments[1] == "jobs"
+            && segments[3] == "receipt" && request.method == "GET") {
+            const std::string leaseId = queryParam(target.second, "lease_id");
+            if (leaseId.empty())
+                return errorResponse(400, "lease_id is required");
+            agent::Job receiptJob;
+            bool foundReceipt = store_->findAttemptReceipt(
+                segments[2], leaseId, receiptJob);
+            if (!foundReceipt) {
+                const auto current = store_->getJob(segments[2]);
+                if (!current)
+                    return errorResponse(404, "job not found");
+                if (current->completedLeaseId != leaseId)
+                    return errorResponse(404, "no receipt for this lease");
+                receiptJob = *current;
+            }
+
+            return jsonResponse(200, receiptJson(receiptJob, leaseId, false));
         }
 
         if (segments.size() == 4 && segments[0] == "v1" && segments[1] == "jobs"
@@ -741,14 +1065,6 @@ http::Response Controller::handle(const http::Request& request)
                 agent::jsonString(document, "result_sha256");
             const std::int64_t expectedSize =
                 agent::jsonInt64(document, "result_size", -1);
-            if (!expectedSha.empty() || expectedSize >= 0) {
-                const std::string mismatch = verifyArtifact(
-                    config_.artifactDir, resultUri, expectedSha, expectedSize,
-                    segments[2], leaseId);
-                if (!mismatch.empty())
-                    return errorResponse(409, mismatch);
-            }
-
             std::map<std::string, agent::CompletionOutput> namedOutputs;
             const auto outputsIt = document.FindMember("outputs");
             if (outputsIt != document.MemberEnd()) {
@@ -762,16 +1078,33 @@ http::Response Controller::handle(const http::Request& request)
                     output.uri = agent::jsonString(it->value, "uri");
                     output.sha256 = agent::jsonString(it->value, "sha256");
                     output.size = agent::jsonInt64(it->value, "size", -1);
-                    const std::string mismatch = verifyArtifact(
-                        config_.artifactDir, output.uri, output.sha256, output.size,
-                        segments[2], leaseId);
-                    if (!mismatch.empty())
-                        return errorResponse(409, mismatch);
                     if (!namedOutputs.emplace(
                             std::string(it->name.GetString(),
                                         it->name.GetStringLength()),
                             std::move(output)).second)
                         return errorResponse(400, "duplicate output name");
+                }
+            }
+            // Replays compare the attempt identity and original request first;
+            // the historical receipt decision is returned even if the adopted
+            // artifact bytes were later damaged. Only a new completion checks
+            // the current artifact files.
+            agent::Job existingReceipt;
+            if (!store_->findAttemptReceipt(segments[2], leaseId, existingReceipt)) {
+                if (!expectedSha.empty() || expectedSize >= 0) {
+                    const std::string mismatch = verifyArtifact(
+                        config_.artifactDir, resultUri, expectedSha, expectedSize,
+                        segments[2], leaseId);
+                    if (!mismatch.empty())
+                        return errorResponse(409, mismatch);
+                }
+                for (const auto& entry : namedOutputs) {
+                    const std::string mismatch = verifyArtifact(
+                        config_.artifactDir, entry.second.uri,
+                        entry.second.sha256, entry.second.size,
+                        segments[2], leaseId);
+                    if (!mismatch.empty())
+                        return errorResponse(409, mismatch);
                 }
             }
 
@@ -782,6 +1115,7 @@ http::Response Controller::handle(const http::Request& request)
                 agent::jsonBool(document, "success", false),
                 resultUri,
                 expectedSha,
+                expectedSize,
                 namedOutputs,
                 agent::jsonString(document, "error"));
 
@@ -790,7 +1124,15 @@ http::Response Controller::handle(const http::Request& request)
                     409,
                     "{\"accepted\":false,\"reason\":" + quote(result.reason) + "}");
             }
-            return jsonResponse(200, "{\"accepted\":true}");
+            agent::Job receiptJob;
+            if (!store_->findAttemptReceipt(segments[2], leaseId, receiptJob)) {
+                const auto current = store_->getJob(segments[2]);
+                if (current && current->completedLeaseId == leaseId)
+                    receiptJob = *current;
+                else
+                    return jsonResponse(200, "{\"accepted\":true}");
+            }
+            return jsonResponse(200, receiptJson(receiptJob, leaseId, true));
         }
 
         return errorResponse(404, "not found");

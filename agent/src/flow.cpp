@@ -7,6 +7,57 @@
 
 namespace takt::agent {
 
+std::string outputArtifactSegment(const std::string& name)
+{
+    std::string safe;
+    safe.reserve(name.size());
+    for (unsigned char c : name) {
+        const bool allowed = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+            || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
+        safe.push_back(allowed ? static_cast<char>(c) : '_');
+    }
+    return safe;
+}
+
+bool validateOutputNames(const std::vector<std::string>& names,
+                         std::string& error)
+{
+    std::set<std::string> seenNames;
+    std::map<std::string, std::string> seenSegments;
+    for (const std::string& name : names) {
+        if (name.empty()) {
+            error = "has an empty output name";
+            return false;
+        }
+        if (name == "." || name == "..") {
+            error = "declares invalid output name '" + name + "'";
+            return false;
+        }
+        for (unsigned char c : name) {
+            if (c == '/' || c == '\\' || c < 0x20 || c == 0x7f) {
+                error = "declares invalid output name '" + name + "'";
+                return false;
+            }
+        }
+        if (!seenNames.insert(name).second) {
+            error = "declares duplicate output '" + name + "'";
+            return false;
+        }
+        const std::string segment = outputArtifactSegment(name);
+        if (segment.empty() || segment == "." || segment == "..") {
+            error = "declares invalid output name '" + name + "'";
+            return false;
+        }
+        const auto inserted = seenSegments.emplace(segment, name);
+        if (!inserted.second && inserted.first->second != name) {
+            error = "output names '" + inserted.first->second + "' and '"
+                + name + "' collide on artifact key '" + segment + "'";
+            return false;
+        }
+    }
+    return true;
+}
+
 ValidationResult validateFlow(const FlowSpec& spec, const AgentRegistry& registry)
 {
     if (spec.nodes.empty())
@@ -27,12 +78,11 @@ ValidationResult validateFlow(const FlowSpec& spec, const AgentRegistry& registr
             return {false, "node '" + node.id + "' has no agent id"};
         if (node.maxAttempts < 0)
             return {false, "node '" + node.id + "' has a negative maxAttempts"};
-        for (const std::string& output : node.outputs) {
-            if (output.empty())
-                return {false, "node '" + node.id + "' has an empty output name"};
-            if (!outputsById[node.id].insert(output).second)
-                return {false, "node '" + node.id + "' declares duplicate output '" + output + "'"};
-        }
+        std::string outputError;
+        if (!validateOutputNames(node.outputs, outputError))
+            return {false, "node '" + node.id + "' " + outputError};
+        for (const std::string& output : node.outputs)
+            outputsById[node.id].insert(output);
         if (!registry.get(node.agentId))
             return {false, "node '" + node.id + "' references unknown agent '" + node.agentId + "'"};
         indexById[node.id] = i;

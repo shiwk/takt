@@ -4,18 +4,130 @@
 #include <cctype>
 #include <chrono>
 #include <cstdint>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
 
 #include <rapidjson/document.h>
+#include <rapidjson/error/en.h>
+#include <rapidjson/reader.h>
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
 
+#include "takt/agent/flow.hpp"
 #include "takt/agent/json.hpp"
 #include "takt/http/sha256.hpp"
 
 namespace takt::runner {
+namespace {
+
+// Validates the top-level object keys of a strict named-output result before
+// any artifact is uploaded. The SAX reader checks JSON syntax and lets us
+// observe every key occurrence, so duplicate keys cannot be hidden by an
+// ordinary Document lookup.
+class StrictTopLevelKeys final
+    : public rapidjson::BaseReaderHandler<rapidjson::UTF8<>, StrictTopLevelKeys> {
+public:
+    bool StartObject()
+    {
+        if (depth_ == 0) {
+            if (rootObject_ || rootFinished_)
+                return false;
+            rootObject_ = true;
+        }
+        ++depth_;
+        return true;
+    }
+    bool EndObject(rapidjson::SizeType)
+    {
+        if (depth_ <= 0)
+            return false;
+        --depth_;
+        if (depth_ == 0)
+            rootFinished_ = true;
+        return true;
+    }
+    bool StartArray() { return true; }
+    bool EndArray(rapidjson::SizeType) { return true; }
+    bool Key(const char* str, rapidjson::SizeType length, bool)
+    {
+        if (depth_ != 1)
+            return true;
+        keys_.emplace_back(str, length);
+        return true;
+    }
+    bool Null() { return true; }
+    bool Bool(bool) { return true; }
+    bool Int(int) { return true; }
+    bool Uint(unsigned) { return true; }
+    bool Int64(std::int64_t) { return true; }
+    bool Uint64(std::uint64_t) { return true; }
+    bool Double(double) { return true; }
+    bool RawNumber(const char*, rapidjson::SizeType, bool) { return true; }
+    bool String(const char*, rapidjson::SizeType, bool) { return true; }
+
+    int depth() const { return depth_; }
+    bool rootObject() const { return rootObject_; }
+    bool rootFinished() const { return rootFinished_; }
+    const std::vector<std::string>& keys() const { return keys_; }
+
+private:
+    int depth_ = 0;
+    bool rootObject_ = false;
+    bool rootFinished_ = false;
+    std::vector<std::string> keys_;
+};
+
+bool validateStrictOutputs(const std::string& raw,
+                           const std::vector<std::string>& declared,
+                           std::string& error)
+{
+    StrictTopLevelKeys handler;
+    rapidjson::Reader reader;
+    rapidjson::StringStream stream(raw.c_str());
+    const rapidjson::ParseResult parsed = reader.Parse(stream, handler);
+    if (!parsed) {
+        error = std::string("output contract: invalid JSON: ")
+            + rapidjson::GetParseError_En(parsed.Code());
+        return false;
+    }
+    while (stream.Peek() == ' ' || stream.Peek() == '\t'
+           || stream.Peek() == '\r' || stream.Peek() == '\n')
+        stream.Take();
+    if (stream.Peek() != '\0') {
+        error = "output contract: trailing data after JSON object";
+        return false;
+    }
+    if (!handler.rootObject() || !handler.rootFinished()
+        || handler.depth() != 0) {
+        error = "output contract: result must be a JSON object";
+        return false;
+    }
+    std::set<std::string> expected(declared.begin(), declared.end());
+    std::set<std::string> seen;
+    for (const std::string& key : handler.keys()) {
+        if (!seen.insert(key).second) {
+            error = "output contract: duplicate output '" + key + "'";
+            return false;
+        }
+    }
+    for (const std::string& name : declared) {
+        if (!seen.count(name)) {
+            error = "output contract: missing output '" + name + "'";
+            return false;
+        }
+    }
+    for (const std::string& key : seen) {
+        if (!expected.count(key)) {
+            error = "output contract: unexpected output '" + key + "'";
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
 
 CapsuleRuntime::CapsuleRuntime(
     std::shared_ptr<capsule::sdk::AgentRuntime> runtime,
@@ -66,6 +178,8 @@ RuntimeResult CapsuleRuntime::run(const agent::TaskEnvelope& envelope,
     trace.trace_id = envelope.jobId;
     trace.span_id = envelope.jobId;
     trace.correlation_id = envelope.correlationId;
+    trace.attempt_id = envelope.leaseId.empty()
+        ? envelope.jobId : envelope.jobId + "-" + envelope.leaseId;
 
     capsule::sdk::AgentContext context{
         tools_, budget_, trace,
@@ -80,6 +194,12 @@ RuntimeResult CapsuleRuntime::run(const agent::TaskEnvelope& envelope,
         return {false, {}, "capsule runtime failed"};
     }
 
+    if (result.cleanup_pending) {
+        RuntimeResult pending{false, {},
+            result.error.empty() ? "cleanup_pending" : result.error};
+        pending.cleanupPending = true;
+        return pending;
+    }
     if (aborted && aborted())
         return {false, {}, "aborted"};
     if (!result.ok)
@@ -87,10 +207,17 @@ RuntimeResult CapsuleRuntime::run(const agent::TaskEnvelope& envelope,
                 result.error.empty() ? "capsule runtime failed" : result.error};
 
     int transferTimeoutMs = 0;
-    if (envelope.deadlineAtMs > 0) {
-        const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count();
-        const std::int64_t remaining = envelope.deadlineAtMs - nowMs;
+    const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    agent::Timestamp effectiveDeadline = envelope.deadlineAtMs;
+    if (envelope.leaseDeadline) {
+        const agent::Timestamp liveLease = envelope.leaseDeadline->load();
+        if (liveLease > 0
+            && (effectiveDeadline == 0 || liveLease < effectiveDeadline))
+            effectiveDeadline = liveLease;
+    }
+    if (effectiveDeadline > 0) {
+        const std::int64_t remaining = effectiveDeadline - nowMs;
         if (remaining <= 0)
             return {false, {}, "deadline exceeded before artifact upload"};
         transferTimeoutMs = static_cast<int>(
@@ -103,52 +230,62 @@ RuntimeResult CapsuleRuntime::run(const agent::TaskEnvelope& envelope,
             : "jobs/" + envelope.jobId + "/" + envelope.leaseId;
     };
 
-    // A worker may return one value per declared output as a JSON object.
-    // Otherwise keep the legacy single-result contract.
-    if (!envelope.outputs.empty() && artifacts_) {
+    // Reject malformed declarations (including mapped artifact-key
+    // collisions) before any upload, even for historical jobs persisted
+    // before submission-time validation existed.
+    if (!envelope.outputs.empty()) {
+        std::string nameError;
+        if (!agent::validateOutputNames(envelope.outputs, nameError))
+            return {false, {}, "output contract: " + nameError};
+    }
+    // Strict named-output mode is negotiated explicitly (or forced for a
+    // multi-output node). Legacy single declarations keep the whole-body
+    // result.json contract even when the body contains a same-named field.
+    if (!envelope.outputs.empty() && envelope.strictNamedOutputs && !artifacts_)
+        return {false, {},
+                "output contract: artifact store is required for named outputs"};
+    if (!envelope.outputs.empty() && envelope.strictNamedOutputs && artifacts_) {
+        std::string contractError;
+        if (!validateStrictOutputs(result.output_json, envelope.outputs,
+                                   contractError))
+            return {false, {}, contractError};
         rapidjson::Document document;
         document.Parse(result.output_json.c_str());
-        bool complete = document.IsObject();
-        if (complete) {
-            for (const std::string& name : envelope.outputs) {
-                if (!document.HasMember(name.c_str())) {
-                    complete = false;
-                    break;
-                }
-            }
+        if (document.HasParseError() || !document.IsObject())
+            return {false, {}, "output contract: result must be a JSON object"};
+        RuntimeResult named;
+        named.success = true;
+        for (const std::string& name : envelope.outputs) {
+            const auto member = document.FindMember(name.c_str());
+            if (member == document.MemberEnd())
+                return {false, {},
+                        "output contract: missing output '" + name + "'"};
+            rapidjson::StringBuffer buffer;
+            rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+            member->value.Accept(writer);
+            capsule::sdk::Artifact artifact;
+            const std::string safe = agent::outputArtifactSegment(name);
+            artifact.key = outputBase() + "/" + safe + ".json";
+            artifact.content_type = "application/json";
+            artifact.metadata_json = "{}";
+            artifact.data.assign(buffer.GetString(), buffer.GetSize());
+            if (!artifacts_->put(artifact, transferTimeoutMs))
+                return {false, {}, "cannot store capsule output artifact"};
+            RuntimeResult::Output output;
+            output.uri = "artifact://" + artifact.key;
+            output.sha256 = http::sha256Hex(artifact.data);
+            output.size = static_cast<std::int64_t>(artifact.data.size());
+            named.outputs.emplace(name, output);
         }
-        if (complete) {
-            RuntimeResult named;
-            named.success = true;
-            for (const std::string& name : envelope.outputs) {
-                rapidjson::StringBuffer buffer;
-                rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
-                document[name.c_str()].Accept(writer);
-                capsule::sdk::Artifact artifact;
-                std::string safe;
-                for (char c : name) {
-                    safe.push_back((std::isalnum(static_cast<unsigned char>(c))
-                                    || c == '_' || c == '-' || c == '.') ? c : '_');
-                }
-                artifact.key = outputBase() + "/" + safe + ".json";
-                artifact.content_type = "application/json";
-                artifact.metadata_json = "{}";
-                artifact.data.assign(buffer.GetString(), buffer.GetSize());
-                if (!artifacts_->put(artifact, transferTimeoutMs))
-                    return {false, {}, "cannot store capsule output artifact"};
-                RuntimeResult::Output output;
-                output.uri = "artifact://" + artifact.key;
-                output.sha256 = http::sha256Hex(artifact.data);
-                output.size = static_cast<std::int64_t>(artifact.data.size());
-                named.outputs.emplace(name, output);
-                if (named.resultUri.empty()) {
-                    named.resultUri = output.uri;
-                    named.sha256 = output.sha256;
-                    named.size = output.size;
-                }
-            }
-            return named;
+        if (envelope.outputs.size() == 1) {
+            const auto& only = named.outputs.at(envelope.outputs.front());
+            named.resultUri = only.uri;
+            named.sha256 = only.sha256;
+            named.size = only.size;
         }
+        // Multiple outputs are delivered only through the named manifest;
+        // no first-in-list output becomes an implicit main result.
+        return named;
     }
 
     const std::string key = envelope.leaseId.empty()

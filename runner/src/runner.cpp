@@ -15,6 +15,7 @@
 #include <condition_variable>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <future>
 #include <map>
 #include <memory>
@@ -22,7 +23,10 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <cerrno>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -269,6 +273,234 @@ bool materializeInputs(
     return true;
 }
 
+std::string cleanupPendingDir(const Runner::Config& config)
+{
+    std::error_code error;
+    const std::filesystem::path base = config.promptHostDir.empty()
+        ? std::filesystem::temp_directory_path(error)
+        : std::filesystem::path(config.promptHostDir);
+    return (base / "cleanup-pending").string();
+}
+
+std::string cleanupMarkerPath(const Runner::Config& config,
+                              const std::string& attemptId)
+{
+    return cleanupPendingDir(config) + "/" + attemptId + ".json";
+}
+
+bool validContainerName(const std::string& name)
+{
+    if (name.rfind("takt-", 0) != 0 || name.size() > 128)
+        return false;
+    for (char c : name) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+            || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
+bool writeCleanupMarker(const Runner::Config& config,
+                        const std::string& attemptId,
+                        const std::string& runnerId)
+{
+    if (config.cleanupBackend != "docker_container")
+        return true;
+    std::error_code error;
+    const std::string directory = cleanupPendingDir(config);
+    std::filesystem::create_directories(directory, error);
+    if (error)
+        return false;
+    rapidjson::Document document;
+    document.SetObject();
+    auto& allocator = document.GetAllocator();
+    auto add = [&allocator, &document](const char* key, const std::string& value) {
+        rapidjson::Value name(key, allocator);
+        document.AddMember(name, rapidjson::Value(value.c_str(), allocator), allocator);
+    };
+    add("type", "docker_container");
+    add("runner_id", runnerId);
+    add("attempt_id", attemptId);
+    add("container", "takt-" + attemptId);
+    rapidjson::StringBuffer buffer;
+    rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+    document.Accept(writer);
+    const std::string path = cleanupMarkerPath(config, attemptId);
+    const std::string temporary = path + ".tmp";
+    {
+        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+        out << buffer.GetString() << '\n';
+        out.flush();
+        if (!out) {
+            std::error_code ignored;
+            std::filesystem::remove(temporary, ignored);
+            return false;
+        }
+    }
+    if (std::rename(temporary.c_str(), path.c_str()) != 0) {
+        std::error_code ignored;
+        std::filesystem::remove(temporary, ignored);
+        return false;
+    }
+    return true;
+}
+
+void removeCleanupMarker(const Runner::Config& config,
+                         const std::string& attemptId)
+{
+    std::error_code ignored;
+    std::filesystem::remove(cleanupMarkerPath(config, attemptId), ignored);
+}
+
+bool runDockerRemove(const std::string& container)
+{
+    int errorPipe[2] = {-1, -1};
+    if (::pipe(errorPipe) != 0)
+        return false;
+    const pid_t pid = fork();
+    if (pid < 0) {
+        ::close(errorPipe[0]);
+        ::close(errorPipe[1]);
+        return false;
+    }
+    if (pid == 0) {
+        ::close(errorPipe[0]);
+        setpgid(0, 0);
+        const int nullFd = ::open("/dev/null", O_WRONLY);
+        if (nullFd >= 0) {
+            dup2(nullFd, STDOUT_FILENO);
+            close(nullFd);
+        }
+        dup2(errorPipe[1], STDERR_FILENO);
+        ::close(errorPipe[1]);
+        std::vector<char*> argv;
+        std::string exe = "docker";
+        std::string rm = "rm";
+        std::string force = "-f";
+        std::string name = container;
+        argv.push_back(&exe[0]);
+        argv.push_back(&rm[0]);
+        argv.push_back(&force[0]);
+        argv.push_back(&name[0]);
+        argv.push_back(nullptr);
+        execvp(exe.c_str(), argv.data());
+        _exit(127);
+    }
+    ::close(errorPipe[1]);
+    std::string message;
+    char buffer[512];
+    for (;;) {
+        const ssize_t got = ::read(errorPipe[0], buffer, sizeof(buffer));
+        if (got > 0) {
+            if (message.size() < 4096)
+                message.append(buffer, static_cast<std::size_t>(got));
+            continue;
+        }
+        if (got < 0 && errno == EINTR)
+            continue;
+        break;
+    }
+    ::close(errorPipe[0]);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    }
+    if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
+        return true;
+    // A marker can survive a crash after the container disappeared. Docker's
+    // "no such container" answer confirms the resource is already released.
+    return message.find("No such container") != std::string::npos
+        || message.find("No such object") != std::string::npos;
+}
+
+struct CleanupMarker {
+    std::string path;
+    std::string attemptId;
+    std::string container;
+};
+
+bool parseCleanupMarker(const Runner::Config& config,
+                        const std::string& path,
+                        const std::string& expectedAttemptId,
+                        CleanupMarker& marker)
+{
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        return false;
+    const std::string text((std::istreambuf_iterator<char>(in)),
+                           std::istreambuf_iterator<char>());
+    rapidjson::Document document;
+    document.Parse(text.c_str());
+    if (document.HasParseError() || !document.IsObject()) {
+        std::cerr << "takt_runner: ignoring malformed cleanup marker " << path << '\n';
+        return false;
+    }
+    const auto type = document.FindMember("type");
+    const auto owner = document.FindMember("runner_id");
+    const auto attempt = document.FindMember("attempt_id");
+    const auto container = document.FindMember("container");
+    if (type == document.MemberEnd() || !type->value.IsString()
+        || std::string(type->value.GetString()) != "docker_container"
+        || owner == document.MemberEnd() || !owner->value.IsString()
+        || std::string(owner->value.GetString()) != config.id
+        || attempt == document.MemberEnd() || !attempt->value.IsString()
+        || container == document.MemberEnd() || !container->value.IsString()) {
+        std::cerr << "takt_runner: refusing cleanup marker " << path << '\n';
+        return false;
+    }
+    const std::string attemptId = attempt->value.GetString();
+    const std::string name = container->value.GetString();
+    const std::string filename =
+        std::filesystem::path(path).filename().string();
+    if (attemptId.empty() || filename != attemptId + ".json"
+        || name != "takt-" + attemptId || !validContainerName(name)
+        || (!expectedAttemptId.empty() && attemptId != expectedAttemptId)) {
+        std::cerr << "takt_runner: refusing mismatched cleanup marker " << path << '\n';
+        return false;
+    }
+    marker.path = path;
+    marker.attemptId = attemptId;
+    marker.container = name;
+    return true;
+}
+
+bool reconcileCleanupMarkerFile(const Runner::Config& config,
+                                const std::string& path,
+                                const std::string& expectedAttemptId = {})
+{
+    CleanupMarker marker;
+    if (!parseCleanupMarker(config, path, expectedAttemptId, marker))
+        return false;
+    if (!runDockerRemove(marker.container)) {
+        std::cerr << "takt_runner: cleanup still pending for " << marker.container << '\n';
+        return false;
+    }
+    std::error_code ignored;
+    std::filesystem::remove(path, ignored);
+    return true;
+}
+
+std::vector<CleanupMarker> collectCleanupPending(const Runner::Config& config)
+{
+    std::vector<CleanupMarker> markers;
+    const std::string directory = cleanupPendingDir(config);
+    std::error_code error;
+    if (!std::filesystem::is_directory(directory, error))
+        return markers;
+    for (const auto& entry : std::filesystem::directory_iterator(directory, error))
+    {
+        if (error || !entry.is_regular_file())
+            continue;
+        const std::string path = entry.path().string();
+        if (path.size() < 5 || path.substr(path.size() - 5) != ".json")
+            continue;
+        CleanupMarker marker;
+        if (parseCleanupMarker(config, path, {}, marker))
+            markers.push_back(std::move(marker));
+    }
+    return markers;
+}
+
 std::string outputsJson(const RuntimeResult& result)
 {
     std::string body;
@@ -289,13 +521,17 @@ public:
                std::shared_ptr<Runtime> runtime,
                agent::Job job,
                std::function<void(const std::string&)> done,
+               std::function<void(const std::string&, const std::string&)> outcome,
                std::atomic<bool>& runnerRunning)
         : io_(io)
         , config_(config)
         , runtime_(std::move(runtime))
         , job_(std::move(job))
         , leaseExpiresAtMs_(job_.leaseExpiresAtMs)
+        , leaseDeadline_(std::make_shared<std::atomic<agent::Timestamp>>(
+              job_.leaseExpiresAtMs))
         , done_(std::move(done))
+        , outcome_(std::move(outcome))
         , runnerRunning_(runnerRunning)
         , client_(io, config.host, config.port, 5000)
         , heartbeatTimer_(io)
@@ -312,15 +548,34 @@ public:
             agent::Job resolved;
             std::string temporaryPrompt;
             std::string inputDirectory;
+            std::string attemptDirectory;
             std::string resolveError;
             RuntimeResult result;
             std::map<std::string, std::pair<std::string, std::string>>
                 materialized;
-            if (!resolvePromptArtifact(
-                    self->config_, self->job_, resolved, temporaryPrompt,
+            Runner::Config attemptConfig = self->config_;
+            const std::string attemptId = self->job_.leaseId.empty()
+                ? self->job_.id : self->job_.id + "-" + self->job_.leaseId;
+            std::error_code directoryError;
+            const std::filesystem::path baseDir = self->config_.promptHostDir.empty()
+                ? std::filesystem::temp_directory_path(directoryError)
+                : std::filesystem::path(self->config_.promptHostDir);
+            attemptDirectory = (baseDir / "takt-attempts" / attemptId).string();
+            std::filesystem::create_directories(attemptDirectory, directoryError);
+            attemptConfig.promptHostDir = attemptDirectory;
+            const bool managedCleanup =
+                self->config_.cleanupBackend == "docker_container";
+            const bool cleanupRegistered = !managedCleanup
+                || writeCleanupMarker(self->config_, attemptId,
+                                      self->config_.id);
+            if (!cleanupRegistered) {
+                result = {false, {},
+                          "cleanup registration failed; refusing to start"};
+            } else if (!resolvePromptArtifact(
+                    attemptConfig, self->job_, resolved, temporaryPrompt,
                     resolveError, materialized)
                 || !materializeInputs(
-                    self->config_, resolved, self->job_.id, materialized,
+                    attemptConfig, resolved, attemptId, materialized,
                     inputDirectory, resolveError)) {
                 result.error = resolveError;
             } else {
@@ -329,6 +584,7 @@ public:
                         agent::taskEnvelopeFromJob(resolved);
                     // Execution budget is fixed for the attempt; lease
                     // renewal only keeps the right to submit alive.
+                    envelope.leaseDeadline = self->leaseDeadline_;
                     if (resolved.policy.wallSeconds > 0) {
                         const auto nowMs =
                             std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -336,8 +592,10 @@ public:
                                 .count();
                         envelope.deadlineAtMs =
                             nowMs + static_cast<agent::Timestamp>(resolved.policy.wallSeconds) * 1000;
-                    } else if (self->leaseExpiresAtMs_.load() > 0) {
-                        envelope.deadlineAtMs = self->leaseExpiresAtMs_.load();
+                    } else {
+                        // Zero wall budget means no fixed work limit; the
+                        // upload still follows the live lease deadline.
+                        envelope.deadlineAtMs = 0;
                     }
                     result = self->runtime_->run(
                         envelope, [self]() {
@@ -351,6 +609,30 @@ public:
                     result = {false, {}, "runtime failed"};
                 }
             }
+            if (cleanupRegistered && managedCleanup) {
+                if (result.cleanupPending) {
+                    // Do not release the slot or report completion until the
+                    // resource is confirmed released. Keep the marker on stop
+                    // or lease loss so a restarted runner reconciles it.
+                    const std::string markerPath =
+                        cleanupMarkerPath(self->config_, attemptId);
+                    while (!self->stopping_.load()
+                           && self->runnerRunning_.load()) {
+                        if (reconcileCleanupMarkerFile(
+                                self->config_, markerPath, attemptId)) {
+                            result.cleanupPending = false;
+                            break;
+                        }
+                        for (int i = 0; i < 10 && !self->stopping_.load()
+                             && self->runnerRunning_.load(); ++i) {
+                            std::this_thread::sleep_for(
+                                std::chrono::milliseconds(50));
+                        }
+                    }
+                } else {
+                    removeCleanupMarker(self->config_, attemptId);
+                }
+            }
             if (!temporaryPrompt.empty()) {
                 std::error_code ignored;
                 std::filesystem::remove(temporaryPrompt, ignored);
@@ -358,6 +640,10 @@ public:
             if (!inputDirectory.empty()) {
                 std::error_code ignored;
                 std::filesystem::remove_all(inputDirectory, ignored);
+            }
+            if (!attemptDirectory.empty()) {
+                std::error_code ignored;
+                std::filesystem::remove_all(attemptDirectory, ignored);
             }
             asio::post(self->io_, [self, result]() {
                 self->onRuntimeDone(result);
@@ -412,12 +698,25 @@ private:
                              try {
                                  const auto document =
                                      agent::parseJsonObject(result.body);
-                                 const auto expiry = document.FindMember(
-                                     "lease_expires_at_ms");
-                                 if (expiry != document.MemberEnd()
-                                     && expiry->value.IsInt64())
-                                     self->leaseExpiresAtMs_.store(
-                                         expiry->value.GetInt64());
+                                 const auto seq = document.FindMember("renew_seq");
+                                 const bool hasSeq = seq != document.MemberEnd()
+                                     && seq->value.IsInt();
+                                 if (!hasSeq && !self->warnedLegacyRenewal_.exchange(true))
+                                     std::cerr << "takt_runner: controller does not return renew_seq; "
+                                                  "using conservative lease renewal\n";
+                                 const int renewSeq = hasSeq ? seq->value.GetInt() : 0;
+                                 if (!hasSeq || renewSeq > self->lastRenewSeq_.load()) {
+                                     const auto expiry = document.FindMember(
+                                         "lease_expires_at_ms");
+                                     if (expiry != document.MemberEnd()
+                                         && expiry->value.IsInt64()) {
+                                         self->leaseExpiresAtMs_.store(
+                                             expiry->value.GetInt64());
+                                         self->leaseDeadline_->store(
+                                             expiry->value.GetInt64());
+                                     }
+                                     self->lastRenewSeq_.store(renewSeq);
+                                 }
                              } catch (const std::exception&) {
                              }
                              self->scheduleHeartbeat();
@@ -446,12 +745,23 @@ private:
     {
         if (stopping_.load() || finished_.load())
             return;
-        heartbeatTimer_.cancel();
         if (leaseLost_.load()) {
             finish();
             return;
         }
 
+        std::map<std::string, agent::CompletionOutput> completedOutputs;
+        for (const auto& entry : result.outputs) {
+            agent::CompletionOutput output;
+            output.uri = entry.second.uri;
+            output.sha256 = entry.second.sha256;
+            output.size = entry.second.size;
+            completedOutputs.emplace(entry.first, std::move(output));
+        }
+        completionDigest_ = agent::completionRequestDigest(
+            job_.id, job_.leaseId, config_.id, result.success, result.resultUri,
+            result.sha256, result.size, completedOutputs, result.error);
+        completeResultUri_ = result.resultUri;
         const std::string body =
             "{\"runner_id\":" + quote(config_.id)
             + ",\"lease_id\":" + quote(job_.leaseId)
@@ -464,6 +774,103 @@ private:
         sendComplete(body, 0);
     }
 
+    std::string outcomeFromReceipt(const rapidjson::Document& document,
+                                   std::string& detail) const
+    {
+        const std::string jobId = agent::jsonString(document, "job_id");
+        const std::string leaseId = agent::jsonString(document, "lease_id");
+        const std::string decision = agent::jsonString(document, "decision");
+        const std::string status = agent::jsonString(document, "status");
+        const std::string digest = agent::jsonString(document, "completion_digest");
+        const std::string receiptUri = agent::jsonString(document, "result_uri");
+        if (jobId != job_.id || leaseId != job_.leaseId) {
+            detail = "identity job=" + jobId + " lease=" + leaseId;
+            return "conflict";
+        }
+        if (completionDigest_.empty() || digest.empty()) {
+            detail = "receipt has no completion digest";
+            return "unknown";
+        }
+        if (digest != completionDigest_ || receiptUri != completeResultUri_) {
+            detail = "receipt content does not match request";
+            return "conflict";
+        }
+        const bool consistent =
+            (decision == "accepted" && status == "succeeded")
+            || (decision == "retry_scheduled" && status == "queued")
+            || (decision == "failed" && status == "failed");
+        if (!consistent) {
+            detail = "decision=" + decision + " status=" + status;
+            return "conflict";
+        }
+        return decision;
+    }
+
+    void reportCompletionOutcome(const std::string& outcome,
+                                 const std::string& detail = {})
+    {
+        std::cerr << "takt_runner: completion outcome job=" << job_.id
+                  << " lease=" << job_.leaseId << " outcome=" << outcome;
+        if (!detail.empty())
+            std::cerr << " detail=" << detail;
+        std::cerr << "\n";
+        if (outcome_)
+            outcome_(job_.id, outcome);
+    }
+
+    void queryReceiptAndFinish(int attempt = 0, bool fromConflict = false)
+    {
+        if (stopping_.load() || finished_.load())
+            return;
+        auto self = shared_from_this();
+        auto client = std::make_shared<http::AsyncHttpClient>(
+            io_, config_.host, config_.port, 3000, false);
+        client->get(
+            "/v1/jobs/" + job_.id + "/receipt?lease_id=" + job_.leaseId,
+            [self, client, attempt, fromConflict](http::AsyncHttpClient::Result result) {
+                if (self->stopping_.load() || self->finished_.load())
+                    return;
+                if (result.ok && result.status == 200) {
+                    std::string detail;
+                    try {
+                        const auto document = agent::parseJsonObject(result.body);
+                        const std::string outcome =
+                            self->outcomeFromReceipt(document, detail);
+                        self->reportCompletionOutcome(outcome, detail);
+                    } catch (const std::exception&) {
+                        self->reportCompletionOutcome("unknown",
+                                                      "malformed receipt");
+                    }
+                    self->finish();
+                    return;
+                }
+                if (result.status == 404) {
+                    self->reportCompletionOutcome(
+                        fromConflict ? "conflict" : "not_found");
+                    self->finish();
+                    return;
+                }
+                if (attempt < 5) {
+                    const int delay = backoffMs(attempt, 100, 2000);
+                    self->retryTimer_.expires_after(
+                        std::chrono::milliseconds(delay));
+                    self->retryTimer_.async_wait(
+                        [self, attempt, fromConflict](beast::error_code error) {
+                            if (!error)
+                                self->queryReceiptAndFinish(attempt + 1,
+                                                            fromConflict);
+                        });
+                    return;
+                }
+                self->reportCompletionOutcome(
+                    "unknown",
+                    result.error.empty()
+                        ? "HTTP " + std::to_string(result.status)
+                        : result.error);
+                self->finish();
+            });
+    }
+
     void sendComplete(const std::string& body, int attempt)
     {
         if (stopping_.load() || finished_.load())
@@ -474,10 +881,40 @@ private:
                          http::AsyncHttpClient::Result result) {
                          if (self->stopping_.load() || self->finished_.load())
                              return;
-                         if (result.ok
-                             && (result.status == 200 || result.status == 404
-                                 || result.status == 409)) {
+                         if (result.ok && result.status == 200) {
+                             try {
+                                 const auto document =
+                                     agent::parseJsonObject(result.body);
+                                 if (document.HasMember("decision")) {
+                                     std::string detail;
+                                     const std::string outcome =
+                                         self->outcomeFromReceipt(document, detail);
+                                     self->reportCompletionOutcome(outcome, detail);
+                                     self->finish();
+                                     return;
+                                 }
+                             } catch (const std::exception&) {
+                             }
+                             // Older controllers returned only an accepted
+                             // marker; reconcile against the persisted receipt.
+                             self->queryReceiptAndFinish(0);
+                             return;
+                         }
+                         if (result.status == 409) {
+                             // The lease or receipt changed; query the
+                             // attempt decision before reporting completion.
+                             self->queryReceiptAndFinish(0, true);
+                             return;
+                         }
+                         if (result.status == 404) {
+                             self->reportCompletionOutcome("not_found");
                              self->finish();
+                             return;
+                         }
+                         if (self->leaseLost_.load()) {
+                             // A concurrent heartbeat already observed 409.
+                             // Do not resubmit blindly; reconcile the receipt.
+                             self->queryReceiptAndFinish(0);
                              return;
                          }
                          if (attempt < 5) {
@@ -491,7 +928,7 @@ private:
                                  });
                              return;
                          }
-                         self->finish();
+                         self->queryReceiptAndFinish(0);
                      });
     }
 
@@ -517,12 +954,18 @@ private:
     std::shared_ptr<Runtime> runtime_;
     agent::Job job_;
     std::atomic<agent::Timestamp> leaseExpiresAtMs_;
+    std::shared_ptr<std::atomic<agent::Timestamp>> leaseDeadline_;
+    std::atomic<int> lastRenewSeq_{0};
+    std::atomic<bool> warnedLegacyRenewal_{false};
     std::function<void(const std::string&)> done_;
     std::atomic<bool>& runnerRunning_;
     http::AsyncHttpClient client_;
     asio::steady_timer heartbeatTimer_;
     asio::steady_timer retryTimer_;
     std::thread worker_;
+    std::function<void(const std::string&, const std::string&)> outcome_;
+    std::string completionDigest_;
+    std::string completeResultUri_;
     std::atomic<bool> stopping_{false};
     std::atomic<bool> finished_{false};
     std::atomic<bool> leaseLost_{false};
@@ -559,6 +1002,16 @@ public:
             throw std::runtime_error("runner cannot be restarted after stop");
         if (running_.exchange(true))
             return;
+        {
+            std::lock_guard<std::mutex> lock(cleanupMutex_);
+            for (auto& marker : collectCleanupPending(config_)) {
+                pendingCleanupCount_.fetch_add(1);
+                pendingCleanups_.emplace(marker.path, std::move(marker));
+            }
+        }
+        cleanupStop_.store(false);
+        cleanupThread_ = std::thread(
+            [self = shared_from_this()]() { self->cleanupLoop(); });
 
         ioThread_ = std::thread([self = shared_from_this()]() { self->io_.run(); });
         auto promise = std::make_shared<std::promise<void>>();
@@ -584,6 +1037,13 @@ public:
         if (!running_.exchange(false))
             return;
         stopped_.store(true);
+        {
+            std::lock_guard<std::mutex> lock(cleanupMutex_);
+            cleanupStop_.store(true);
+        }
+        cleanupCv_.notify_all();
+        if (cleanupThread_.joinable())
+            cleanupThread_.join();
         pollTimer_.cancel();
         registerTimer_.cancel();
         control_->stop();
@@ -626,7 +1086,62 @@ public:
     bool running() const { return running_.load(); }
     const std::string& id() const { return config_.id; }
 
+    std::string completionOutcome(const std::string& jobId) const
+    {
+        std::lock_guard<std::mutex> lock(outcomesMutex_);
+        const auto it = completionOutcomes_.find(jobId);
+        return it == completionOutcomes_.end() ? std::string() : it->second;
+    }
+
 private:
+    void cleanupLoop()
+    {
+        int backoffMs = 100;
+        for (;;) {
+            std::vector<CleanupMarker> items;
+            {
+                std::unique_lock<std::mutex> lock(cleanupMutex_);
+                cleanupCv_.wait(lock, [this] {
+                    return cleanupStop_.load() || !pendingCleanups_.empty();
+                });
+                if (cleanupStop_.load())
+                    return;
+                for (const auto& entry : pendingCleanups_)
+                    items.push_back(entry.second);
+            }
+            bool cleanedAny = false;
+            for (const CleanupMarker& marker : items) {
+                if (cleanupStop_.load())
+                    return;
+                {
+                    std::lock_guard<std::mutex> lock(cleanupMutex_);
+                    if (!pendingCleanups_.count(marker.path))
+                        continue;
+                }
+                if (reconcileCleanupMarkerFile(config_, marker.path,
+                                               marker.attemptId)) {
+                    {
+                        std::lock_guard<std::mutex> lock(cleanupMutex_);
+                        if (pendingCleanups_.erase(marker.path) > 0)
+                            pendingCleanupCount_.fetch_sub(1);
+                    }
+                    cleanedAny = true;
+                    std::cerr << "takt_runner: cleanup completed for "
+                              << marker.container << '\n';
+                }
+            }
+            if (cleanedAny)
+                backoffMs = 100;
+            else
+                backoffMs = std::min(backoffMs * 2, 1000);
+            std::unique_lock<std::mutex> lock(cleanupMutex_);
+            cleanupCv_.wait_for(lock, std::chrono::milliseconds(backoffMs),
+                                [this] { return cleanupStop_.load(); });
+            if (cleanupStop_.load())
+                return;
+        }
+    }
+
     void registerRunner()
     {
         if (!running_.load())
@@ -703,7 +1218,8 @@ private:
         int freeSlots = 0;
         {
             std::lock_guard<std::mutex> lock(activeMutex_);
-            freeSlots = config_.slots - active_;
+            freeSlots = config_.slots - active_
+                - pendingCleanupCount_.load();
         }
         if (freeSlots <= 0) {
             schedulePoll(config_.pollMs);
@@ -764,7 +1280,7 @@ private:
     {
         {
             std::lock_guard<std::mutex> lock(activeMutex_);
-            if (active_ >= config_.slots)
+            if (active_ + pendingCleanupCount_.load() >= config_.slots)
                 return;
             ++active_;
         }
@@ -782,6 +1298,10 @@ private:
                         --self->active_;
                 }
                 self->idleCv_.notify_all();
+            },
+            [self](const std::string& id, const std::string& outcome) {
+                std::lock_guard<std::mutex> lock(self->outcomesMutex_);
+                self->completionOutcomes_[id] = outcome;
             },
             running_);
         {
@@ -812,6 +1332,14 @@ private:
     int active_ = 0;
     std::mutex jobsMutex_;
     std::map<std::string, std::shared_ptr<JobSession>> jobs_;
+    mutable std::mutex outcomesMutex_;
+    std::map<std::string, std::string> completionOutcomes_;
+    std::mutex cleanupMutex_;
+    std::condition_variable cleanupCv_;
+    std::thread cleanupThread_;
+    std::atomic<bool> cleanupStop_{false};
+    std::atomic<int> pendingCleanupCount_{0};
+    std::map<std::string, CleanupMarker> pendingCleanups_;
 };
 
 Runner::Runner(Config config, std::shared_ptr<Runtime> runtime)
@@ -835,6 +1363,11 @@ void Runner::start()
 void Runner::stop()
 {
     impl_->stop();
+}
+
+std::string Runner::completionOutcome(const std::string& jobId) const
+{
+    return impl_->completionOutcome(jobId);
 }
 
 bool Runner::running() const

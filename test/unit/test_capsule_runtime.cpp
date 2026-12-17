@@ -141,6 +141,22 @@ takt::agent::Job makeJob()
     return job;
 }
 
+class FixedOutputRuntime final : public capsule::sdk::AgentRuntime {
+public:
+    explicit FixedOutputRuntime(std::string output) : output_(std::move(output)) {}
+    capsule::sdk::AgentResult run(const capsule::sdk::AgentSpec&,
+                                  const capsule::sdk::AgentTask&,
+                                  capsule::sdk::AgentContext&) override
+    {
+        capsule::sdk::AgentResult result;
+        result.ok = true;
+        result.output_json = output_;
+        return result;
+    }
+private:
+    std::string output_;
+};
+
 class MultiOutputRuntime final : public capsule::sdk::AgentRuntime {
 public:
     capsule::sdk::AgentResult run(const capsule::sdk::AgentSpec&,
@@ -162,10 +178,12 @@ TEST(TaktCapsuleRuntimeTest, StoresOneArtifactPerDeclaredOutput)
     takt::agent::TaskEnvelope task =
         takt::agent::taskEnvelopeFromJob(makeJob());
     task.outputs = {"fields", "meta"};
+    task.strictNamedOutputs = true;
 
     const auto result = runtime.run(task, []() { return false; });
     ASSERT_TRUE(result.success) << result.error;
     ASSERT_EQ(2u, result.outputs.size());
+    EXPECT_TRUE(result.resultUri.empty());
     EXPECT_EQ("artifact://jobs/job-1/fields.json",
               result.outputs.at("fields").uri);
     EXPECT_EQ("artifact://jobs/job-1/meta.json", result.outputs.at("meta").uri);
@@ -346,4 +364,136 @@ TEST(TaktCapsuleRuntimeTest, AnExpiredDeadlineFailsBeforeUploading)
     EXPECT_FALSE(result.success);
     EXPECT_NE(std::string::npos, result.error.find("deadline"));
     EXPECT_EQ(-1, artifacts->lastTimeoutMs);
+}
+
+TEST(TaktCapsuleRuntimeTest, RejectsStrictOutputContractViolationsBeforeUpload)
+{
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"{\"fields\":{\"n\":1},\"meta\":\"ok\",\"extra\":42}", "unexpected output"},
+        {"{\"fields\":{\"n\":1}}", "missing output"},
+        {"{\"fields\":{\"n\":1},\"fields\":{},\"meta\":\"ok\"}", "duplicate output"},
+        {"{\"fields\":{\"n\":1}", "invalid JSON"},
+        {"[1,2]", "JSON object"},
+    };
+    for (const auto& item : cases) {
+        auto artifacts = std::make_shared<capsule::sdk::MemoryArtifactStore>();
+        takt::runner::CapsuleRuntime runtime(
+            std::make_shared<FixedOutputRuntime>(item.first), artifacts);
+        takt::agent::TaskEnvelope task =
+            takt::agent::taskEnvelopeFromJob(makeJob());
+        task.outputs = {"fields", "meta"};
+        task.strictNamedOutputs = true;
+        const auto result = runtime.run(task, []() { return false; });
+        EXPECT_FALSE(result.success) << item.first;
+        EXPECT_NE(std::string::npos, result.error.find("output contract")) << result.error;
+        EXPECT_NE(std::string::npos, result.error.find(item.second)) << result.error;
+        EXPECT_TRUE(artifacts->list("").empty()) << item.first;
+    }
+}
+
+TEST(TaktCapsuleRuntimeTest, MultiOutputOrderDoesNotChooseImplicitPrimary)
+{
+    std::string firstFields;
+    std::string secondFields;
+    for (int reversed = 0; reversed < 2; ++reversed) {
+        auto artifacts = std::make_shared<capsule::sdk::MemoryArtifactStore>();
+        takt::runner::CapsuleRuntime runtime(
+            std::make_shared<FixedOutputRuntime>(
+                "{\"fields\":{\"revenue\":1},\"meta\":\"ok\"}"),
+            artifacts);
+        takt::agent::TaskEnvelope task =
+            takt::agent::taskEnvelopeFromJob(makeJob());
+        task.outputs = reversed ? std::vector<std::string>{"meta", "fields"}
+                                : std::vector<std::string>{"fields", "meta"};
+        task.strictNamedOutputs = true;
+        const auto result = runtime.run(task, []() { return false; });
+        ASSERT_TRUE(result.success) << result.error;
+        EXPECT_TRUE(result.resultUri.empty());
+        EXPECT_TRUE(result.sha256.empty());
+        ASSERT_EQ(2u, result.outputs.size());
+        if (!reversed)
+            firstFields = result.outputs.at("fields").sha256;
+        else
+            secondFields = result.outputs.at("fields").sha256;
+    }
+    EXPECT_EQ(firstFields, secondFields);
+}
+
+TEST(TaktCapsuleRuntimeTest, LegacySingleDeclarationKeepsWholeBody)
+{
+    const std::string body = "{\"report\":{\"output\":\"ok\"},\"source\":\"A\"}";
+    for (const std::string& output : {body, std::string("{\"output\":\"ok\"}")}) {
+        auto artifacts = std::make_shared<capsule::sdk::MemoryArtifactStore>();
+        takt::runner::CapsuleRuntime runtime(
+            std::make_shared<FixedOutputRuntime>(output), artifacts);
+        auto job = makeJob();
+        job.declaredOutputs = {"report"};
+        takt::agent::TaskEnvelope task =
+            takt::agent::taskEnvelopeFromJob(job);
+        ASSERT_FALSE(task.strictNamedOutputs);
+        const auto result = runtime.run(task, []() { return false; });
+        ASSERT_TRUE(result.success) << result.error;
+        EXPECT_EQ("artifact://jobs/job-1/result.json", result.resultUri);
+        EXPECT_TRUE(result.outputs.empty());
+        capsule::sdk::Artifact stored;
+        ASSERT_TRUE(artifacts->get("jobs/job-1/result.json", stored));
+        EXPECT_EQ(output, stored.data);
+        EXPECT_EQ(takt::http::sha256Hex(output), result.sha256);
+    }
+}
+
+TEST(TaktCapsuleRuntimeTest, StrictSingleDeclarationSplitsOnlyWhenNegotiated)
+{
+    auto artifacts = std::make_shared<capsule::sdk::MemoryArtifactStore>();
+    takt::runner::CapsuleRuntime runtime(
+        std::make_shared<FixedOutputRuntime>(
+            "{\"report\":{\"output\":\"ok\"}}"),
+        artifacts);
+    auto job = makeJob();
+    job.declaredOutputs = {"report"};
+    job.requiredCapabilities = {"task-envelope.v1", "named-outputs.v1"};
+    takt::agent::TaskEnvelope task = takt::agent::taskEnvelopeFromJob(job);
+    ASSERT_TRUE(task.strictNamedOutputs);
+    const auto result = runtime.run(task, []() { return false; });
+    ASSERT_TRUE(result.success) << result.error;
+    ASSERT_EQ(1u, result.outputs.size());
+    EXPECT_EQ("artifact://jobs/job-1/report.json", result.resultUri);
+    capsule::sdk::Artifact stored;
+    ASSERT_TRUE(artifacts->get("jobs/job-1/report.json", stored));
+    EXPECT_EQ("{\"output\":\"ok\"}", stored.data);
+}
+
+TEST(TaktCapsuleRuntimeTest, RejectsCollidingDeclarationsBeforeUpload)
+{
+    auto artifacts = std::make_shared<capsule::sdk::MemoryArtifactStore>();
+    takt::runner::CapsuleRuntime runtime(
+        std::make_shared<FixedOutputRuntime>("{\"r 1\":1,\"r_1\":2}"),
+        artifacts);
+    takt::agent::TaskEnvelope task =
+        takt::agent::taskEnvelopeFromJob(makeJob());
+    task.outputs = {"r 1", "r_1"};
+    task.strictNamedOutputs = true;
+    const auto result = runtime.run(task, []() { return false; });
+    EXPECT_FALSE(result.success);
+    EXPECT_NE(std::string::npos, result.error.find("r 1")) << result.error;
+    EXPECT_NE(std::string::npos, result.error.find("r_1")) << result.error;
+    EXPECT_NE(std::string::npos, result.error.find("collide")) << result.error;
+    EXPECT_TRUE(artifacts->list("").empty());
+}
+
+TEST(TaktCapsuleRuntimeTest, DistinctNamesWithSameContentAreValid)
+{
+    auto artifacts = std::make_shared<capsule::sdk::MemoryArtifactStore>();
+    takt::runner::CapsuleRuntime runtime(
+        std::make_shared<FixedOutputRuntime>("{\"a\":{\"x\":1},\"b\":{\"x\":1}}"),
+        artifacts);
+    takt::agent::TaskEnvelope task =
+        takt::agent::taskEnvelopeFromJob(makeJob());
+    task.outputs = {"a", "b"};
+    task.strictNamedOutputs = true;
+    const auto result = runtime.run(task, []() { return false; });
+    ASSERT_TRUE(result.success) << result.error;
+    ASSERT_EQ(2u, result.outputs.size());
+    EXPECT_NE(result.outputs.at("a").uri, result.outputs.at("b").uri);
+    EXPECT_EQ(result.outputs.at("a").sha256, result.outputs.at("b").sha256);
 }

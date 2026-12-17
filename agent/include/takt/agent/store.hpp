@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <map>
+#include <set>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -60,6 +61,12 @@ public:
     virtual void updateJob(const Job& job) = 0;
     virtual std::vector<Job> listJobs() const = 0;
     virtual std::vector<Job> listJobs(const std::string& flowId) const = 0;
+    // Focused queries used by the routine tick so it does not walk completed
+    // history on every iteration.
+    virtual std::vector<Job> listRunningJobs() const = 0;
+    virtual std::vector<Job> listFailedJobs() const = 0;
+    virtual std::vector<Job> listQueuedJobs(Timestamp nowMs) const = 0;
+    virtual std::vector<Flow> listNonTerminalFlows() const = 0;
 
     // Queued -> Running. Returns false if another scheduler won the race, the
     // job is not due yet, or its retry budget is exhausted.
@@ -78,11 +85,17 @@ public:
                                 const std::string& leaseId,
                                 bool success,
                                 const std::string& resultUri,
+                                const std::string& resultSha256,
+                                std::int64_t resultSize,
                                 const std::map<std::string, std::string>& outputs,
                                 const std::map<std::string, std::string>& outputHashes,
+                                const std::map<std::string, std::int64_t>& outputSizes,
                                 const std::string& completionDigest,
+                                Timestamp retryAvailableAtMs,
                                 const std::string& error,
-                                Timestamp nowMs) = 0;
+                                Timestamp nowMs,
+                                const Event& completionEvent,
+                                bool markFlowPending) = 0;
 
     virtual bool tryHeartbeatJob(const std::string& jobId,
                                  const std::string& runnerId,
@@ -93,6 +106,14 @@ public:
     // Running -> Queued after the lease deadline. The attempt counter stays
     // incremented; the scheduler decides whether to retry or fail.
     virtual bool tryReclaimExpired(const std::string& jobId, Timestamp nowMs) = 0;
+
+    // Attempt receipts survive later attempts of the same job.
+    virtual bool findAttemptReceipt(const std::string& jobId,
+                                    const std::string& leaseId,
+                                    Job& out) const = 0;
+    virtual void markFlowPending(const std::string& flowId) = 0;
+    virtual std::vector<std::string> listPendingFlows() const = 0;
+    virtual void clearFlowPending(const std::string& flowId) = 0;
 
     virtual void appendEvent(const Event& event) = 0;
     virtual std::vector<Event> listEvents(const std::string& flowId,
@@ -124,6 +145,10 @@ public:
     void updateJob(const Job& job) override;
     std::vector<Job> listJobs() const override;
     std::vector<Job> listJobs(const std::string& flowId) const override;
+    std::vector<Job> listRunningJobs() const override;
+    std::vector<Job> listFailedJobs() const override;
+    std::vector<Job> listQueuedJobs(Timestamp nowMs) const override;
+    std::vector<Flow> listNonTerminalFlows() const override;
 
     bool tryMarkRunning(const std::string& jobId,
                         const std::string& runnerId,
@@ -135,11 +160,17 @@ public:
                         const std::string& leaseId,
                         bool success,
                         const std::string& resultUri,
+                        const std::string& resultSha256,
+                        std::int64_t resultSize,
                         const std::map<std::string, std::string>& outputs,
                         const std::map<std::string, std::string>& outputHashes,
+                        const std::map<std::string, std::int64_t>& outputSizes,
                         const std::string& completionDigest,
+                        Timestamp retryAvailableAtMs,
                         const std::string& error,
-                        Timestamp nowMs) override;
+                        Timestamp nowMs,
+                        const Event& completionEvent,
+                        bool markFlowPending) override;
     bool tryHeartbeatJob(const std::string& jobId,
                          const std::string& runnerId,
                          const std::string& leaseId,
@@ -147,6 +178,12 @@ public:
                          Timestamp leaseMs) override;
     bool tryReclaimExpired(const std::string& jobId, Timestamp nowMs) override;
 
+    bool findAttemptReceipt(const std::string& jobId,
+                            const std::string& leaseId,
+                            Job& out) const override;
+    void markFlowPending(const std::string& flowId) override;
+    std::vector<std::string> listPendingFlows() const override;
+    void clearFlowPending(const std::string& flowId) override;
     void appendEvent(const Event& event) override;
     std::vector<Event> listEvents(const std::string& flowId,
                                   std::uint64_t afterSeq) const override;
@@ -163,6 +200,8 @@ private:
     std::vector<Event> events_;
     std::uint64_t nextEventSeq_ = 0;
     std::map<std::string, RunnerInfo> runners_;
+    std::map<std::string, Job> attemptReceipts_;
+    std::set<std::string> pendingFlows_;
 };
 
 } // namespace takt::agent

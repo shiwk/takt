@@ -20,6 +20,12 @@ TaskEnvelope taskEnvelopeFromJob(const Job& job)
     envelope.inputs = job.inputs;
     envelope.inputHashes = job.inputHashes;
     envelope.outputs = job.declaredOutputs;
+    for (const std::string& capability : job.requiredCapabilities) {
+        if (capability == "named-outputs.v1") {
+            envelope.strictNamedOutputs = true;
+            break;
+        }
+    }
     if (!job.inputUri.empty() && !envelope.inputs.count("input"))
         envelope.inputs["input"] = job.inputUri;
     envelope.deadlineAtMs = job.leaseExpiresAtMs;

@@ -201,6 +201,35 @@ std::map<std::string, std::string> readStringMap(const rapidjson::Value& object,
     return result;
 }
 
+void writeInt64Map(rapidjson::Value& object,
+                   const char* key,
+                   const std::map<std::string, std::int64_t>& values,
+                   Allocator& allocator)
+{
+    rapidjson::Value valuesJson(rapidjson::kObjectType);
+    for (const auto& entry : values) {
+        rapidjson::Value name(entry.first.c_str(), allocator);
+        valuesJson.AddMember(name, entry.second, allocator);
+    }
+    rapidjson::Value name(key, allocator);
+    object.AddMember(name, valuesJson, allocator);
+}
+
+std::map<std::string, std::int64_t> readInt64Map(const rapidjson::Value& object,
+                                                 const char* key)
+{
+    std::map<std::string, std::int64_t> result;
+    const rapidjson::Value* values = member(object, key);
+    if (!values || !values->IsObject())
+        return result;
+    for (auto it = values->MemberBegin(); it != values->MemberEnd(); ++it) {
+        if (it->value.IsInt64())
+            result.emplace(std::string(it->name.GetString(), it->name.GetStringLength()),
+                           it->value.GetInt64());
+    }
+    return result;
+}
+
 void writeStringArray(rapidjson::Value& object,
                      const char* key,
                      const std::vector<std::string>& values,
@@ -261,11 +290,16 @@ void writeJob(rapidjson::Value& object, const Job& job, Allocator& allocator)
     writeStringArray(object, "requires", job.requiredCapabilities, allocator);
     writeStringArray(object, "declared_outputs", job.declaredOutputs, allocator);
     addString(object, "completion_digest", job.completionDigest, allocator);
+    addInt(object, "lease_renew_seq", job.leaseRenewSeq, allocator);
     writeStringMap(object, "inputs", job.inputs, allocator);
     writeStringMap(object, "input_hashes", job.inputHashes, allocator);
+    writeInt64Map(object, "input_sizes", job.inputSizes, allocator);
     writeStringMap(object, "output_hashes", job.outputHashes, allocator);
+    writeInt64Map(object, "output_sizes", job.outputSizes, allocator);
     writeStringMap(object, "outputs", job.outputs, allocator);
     addString(object, "result_uri", job.resultUri, allocator);
+    addString(object, "result_sha256", job.resultSha256, allocator);
+    addInt64(object, "result_size", job.resultSize, allocator);
     addString(object, "error", job.error, allocator);
     addString(object, "idempotency_key", job.idempotencyKey, allocator);
 }
@@ -307,11 +341,16 @@ Job readJob(const rapidjson::Value& value)
     job.requiredCapabilities = readStringArray(value, "requires");
     job.declaredOutputs = readStringArray(value, "declared_outputs");
     job.completionDigest = readString(value, "completion_digest");
+    job.leaseRenewSeq = readInt(value, "lease_renew_seq", 0);
     job.inputs = readStringMap(value, "inputs");
     job.inputHashes = readStringMap(value, "input_hashes");
+    job.inputSizes = readInt64Map(value, "input_sizes");
     job.outputHashes = readStringMap(value, "output_hashes");
+    job.outputSizes = readInt64Map(value, "output_sizes");
     job.outputs = readStringMap(value, "outputs");
     job.resultUri = readString(value, "result_uri");
+    job.resultSha256 = readString(value, "result_sha256");
+    job.resultSize = readInt64(value, "result_size", -1);
     job.error = readString(value, "error");
     job.idempotencyKey = readString(value, "idempotency_key");
     return job;
@@ -504,6 +543,8 @@ void writeTaskEnvelope(rapidjson::Value& object,
         outputs.PushBack(rapidjson::Value(output.c_str(), allocator), allocator);
     rapidjson::Value outputsName("outputs", allocator);
     object.AddMember(outputsName, outputs, allocator);
+    rapidjson::Value strictName("strict_named_outputs", allocator);
+    object.AddMember(strictName, task.strictNamedOutputs, allocator);
     addInt64(object, "deadline_at_ms", task.deadlineAtMs, allocator);
     addString(object, "correlation_id", task.correlationId, allocator);
 }

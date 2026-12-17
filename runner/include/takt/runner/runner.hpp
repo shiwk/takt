@@ -48,6 +48,8 @@ struct RuntimeResult {
     // Named outputs, when the adapter produced one artifact per output.
     std::map<std::string, Output> outputs;
     std::string error;
+    // True when the runtime could not confirm release of external resources.
+    bool cleanupPending = false;
 };
 
 // The runtime is the adapter seam for an external agent harness (Claude Code,
@@ -113,12 +115,15 @@ public:
         // runner. A job declaring "requires" is only leased to a runner that
         // advertises every listed capability.
         int protocolVersion = agent::kTaskProtocolVersion;
-        std::vector<std::string> capabilities = {"task-envelope.v1"};
+        std::vector<std::string> capabilities = {"task-envelope.v1", "named-outputs.v1"};
         // Artifact prompt materialization. When promptContainerDir is set,
         // promptHostDir is mounted there read-only and workers receive the
         // container path.
         std::string promptHostDir;
         std::string promptContainerDir;
+        // Managed cleanup backend for resources created per attempt.
+        // Empty disables persistent cleanup markers.
+        std::string cleanupBackend = "";
     };
 
     Runner(Config config, std::shared_ptr<Runtime> runtime);
@@ -137,6 +142,9 @@ public:
     int activeJobs() const;
 
     const std::string& id() const { return id_; }
+    // Last recorded completion outcome for a job (accepted, retry_scheduled,
+    // failed, conflict, not_found, unknown). Empty while in flight.
+    std::string completionOutcome(const std::string& jobId) const;
 
 private:
     class Impl;

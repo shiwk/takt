@@ -164,6 +164,51 @@ std::vector<Job> InMemoryStore::listJobs(const std::string& flowId) const
     return result;
 }
 
+std::vector<Job> InMemoryStore::listRunningJobs() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<Job> jobs;
+    for (const auto& entry : jobs_) {
+        if (entry.second.status == JobStatus::Running)
+            jobs.push_back(entry.second);
+    }
+    return jobs;
+}
+
+std::vector<Job> InMemoryStore::listFailedJobs() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<Job> jobs;
+    for (const auto& entry : jobs_) {
+        if (entry.second.status == JobStatus::Failed)
+            jobs.push_back(entry.second);
+    }
+    return jobs;
+}
+
+std::vector<Job> InMemoryStore::listQueuedJobs(Timestamp nowMs) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<Job> jobs;
+    for (const auto& entry : jobs_) {
+        if (entry.second.status == JobStatus::Queued
+            && entry.second.availableAtMs <= nowMs)
+            jobs.push_back(entry.second);
+    }
+    return jobs;
+}
+
+std::vector<Flow> InMemoryStore::listNonTerminalFlows() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<Flow> flows;
+    for (const auto& entry : flows_) {
+        if (!isTerminal(entry.second.status))
+            flows.push_back(entry.second);
+    }
+    return flows;
+}
+
 bool InMemoryStore::tryMarkRunning(const std::string& jobId,
                                    const std::string& runnerId,
                                    const std::string& leaseId,
@@ -199,11 +244,17 @@ bool InMemoryStore::tryCompleteJob(const std::string& jobId,
                                    const std::string& leaseId,
                                    bool success,
                                    const std::string& resultUri,
+                                   const std::string& resultSha256,
+                                   std::int64_t resultSize,
                                    const std::map<std::string, std::string>& outputs,
                                    const std::map<std::string, std::string>& outputHashes,
+                                   const std::map<std::string, std::int64_t>& outputSizes,
                                    const std::string& completionDigest,
+                                   Timestamp retryAvailableAtMs,
                                    const std::string& error,
-                                   Timestamp nowMs)
+                                   Timestamp nowMs,
+                                   const Event& completionEvent,
+                                   bool markFlowPending)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = jobs_.find(jobId);
@@ -222,18 +273,40 @@ bool InMemoryStore::tryCompleteJob(const std::string& jobId,
     if (nowMs >= job.leaseExpiresAtMs)
         return false;
 
-    job.status = success ? JobStatus::Succeeded : JobStatus::Failed;
+    if (success) {
+        job.status = JobStatus::Succeeded;
+    } else if (retryAvailableAtMs > 0) {
+        job.status = JobStatus::Queued;
+    } else {
+        job.status = JobStatus::Failed;
+    }
     job.resultUri = success ? resultUri : std::string{};
+    job.resultSha256 = success ? resultSha256 : std::string{};
+    job.resultSize = success ? resultSize : -1;
     job.outputs = success ? outputs : std::map<std::string, std::string>{};
     job.outputHashes = success ? outputHashes : std::map<std::string, std::string>{};
-    job.completionDigest = completionDigest;
+    job.outputSizes = success ? outputSizes : std::map<std::string, std::int64_t>{};
+    job.completionDigest = (!success && retryAvailableAtMs > 0)
+        ? std::string{} : completionDigest;
     job.error = success ? std::string{} : error;
-    job.finishedAtMs = nowMs;
+    job.finishedAtMs = success || retryAvailableAtMs == 0 ? nowMs : 0;
+    job.availableAtMs = (!success && retryAvailableAtMs > 0)
+        ? retryAvailableAtMs : job.availableAtMs;
     job.updatedAtMs = nowMs;
     job.leaseOwner.clear();
     job.completedLeaseId = leaseId;
     job.leaseId.clear();
     job.leaseExpiresAtMs = 0;
+    Job receiptJob = job;
+    receiptJob.completionDigest = completionDigest;
+    attemptReceipts_.emplace(jobId + "\x1f" + leaseId, receiptJob);
+    if (!completionEvent.id.empty()) {
+        Event storedEvent = completionEvent;
+        storedEvent.seq = ++nextEventSeq_;
+        events_.push_back(std::move(storedEvent));
+    }
+    if (markFlowPending)
+        pendingFlows_.insert(job.flowId);
     return true;
 }
 
@@ -259,6 +332,7 @@ bool InMemoryStore::tryHeartbeatJob(const std::string& jobId,
         return false;
 
     job.leaseExpiresAtMs = nowMs + leaseMs;
+    ++job.leaseRenewSeq;
     job.updatedAtMs = nowMs;
     return true;
 }
@@ -284,6 +358,36 @@ bool InMemoryStore::tryReclaimExpired(const std::string& jobId, Timestamp nowMs)
     job.availableAtMs = nowMs;
     job.updatedAtMs = nowMs;
     return true;
+}
+
+bool InMemoryStore::findAttemptReceipt(const std::string& jobId,
+                                       const std::string& leaseId,
+                                       Job& out) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = attemptReceipts_.find(jobId + "\x1f" + leaseId);
+    if (it == attemptReceipts_.end())
+        return false;
+    out = it->second;
+    return true;
+}
+
+void InMemoryStore::markFlowPending(const std::string& flowId)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    pendingFlows_.insert(flowId);
+}
+
+std::vector<std::string> InMemoryStore::listPendingFlows() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return std::vector<std::string>(pendingFlows_.begin(), pendingFlows_.end());
+}
+
+void InMemoryStore::clearFlowPending(const std::string& flowId)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    pendingFlows_.erase(flowId);
 }
 
 void InMemoryStore::appendEvent(const Event& event)

@@ -71,6 +71,8 @@ public:
     // Checks every adopted result/output artifact. Returns one line per
     // missing or corrupt object so an operator can restore it from backup.
     std::vector<std::string> verifyAdoptedArtifacts() const;
+    std::string artifactStatus(const agent::Job& job) const;
+    std::string artifactAvailabilityError(const std::string& key) const;
 
 private:
     http::Response handle(const http::Request& request);

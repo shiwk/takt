@@ -1,6 +1,8 @@
 #pragma once
 
+#include <atomic>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -38,8 +40,15 @@ struct TaskEnvelope {
     std::map<std::string, std::string> inputHashes;
     // Output names this attempt must produce.
     std::vector<std::string> outputs;
-    // Absolute deadline in milliseconds since the Unix epoch; zero means none.
+    // True only when the job negotiated named-outputs.v1. Legacy single
+    // declarations keep the raw whole-body result contract.
+    bool strictNamedOutputs = false;
+    // Absolute work-budget deadline in milliseconds since the Unix epoch;
+    // zero means no per-attempt budget.
     Timestamp deadlineAtMs = 0;
+    // Live lease deadline shared with the runner's heartbeat loop. Set only
+    // in-process; never serialized to the worker.
+    std::shared_ptr<std::atomic<Timestamp>> leaseDeadline;
     // Stable identifier shared by all jobs of one flow.
     std::string correlationId;
 };

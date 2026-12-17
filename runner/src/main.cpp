@@ -10,6 +10,7 @@
 #endif
 
 #include <atomic>
+#include <algorithm>
 #include <chrono>
 #include <csignal>
 #include <cstdint>
@@ -233,6 +234,33 @@ int main(int argc, char** argv)
     if (config.host.empty())
         config.host = takt::http::loopbackHost();
 
+    auto ensureCapability = [&config](const std::string& name) {
+        if (std::find(config.capabilities.begin(), config.capabilities.end(), name)
+            == config.capabilities.end())
+            config.capabilities.push_back(name);
+    };
+    auto removeCapabilitiesWithPrefix = [&config](const std::string& prefix) {
+        config.capabilities.erase(
+            std::remove_if(config.capabilities.begin(), config.capabilities.end(),
+                [&prefix](const std::string& item) {
+                    return item.rfind(prefix, 0) == 0;
+                }),
+            config.capabilities.end());
+    };
+    if (config.runtime == "capsule" && capsuleSandbox == "docker") {
+        if (std::system("docker info >/dev/null 2>&1") == 0) {
+            ensureCapability("container:docker");
+            ensureCapability("sandbox:read-only");
+            ensureCapability("network:" + capsuleNetwork);
+        } else {
+            removeCapabilitiesWithPrefix("container:");
+            removeCapabilitiesWithPrefix("sandbox:");
+            removeCapabilitiesWithPrefix("network:");
+            std::cerr << "takt_runner: docker backend check failed; "
+                         "container capabilities removed\n";
+        }
+    }
+
     std::signal(SIGINT, handleSignal);
     std::signal(SIGTERM, handleSignal);
 
@@ -254,8 +282,10 @@ int main(int argc, char** argv)
                 throw std::runtime_error(
                     "cannot create prompt directory: " + promptDir);
             config.promptHostDir = promptDir;
-            if (capsuleSandbox == "docker")
+            if (capsuleSandbox == "docker") {
                 config.promptContainerDir = capsulePromptDir;
+                config.cleanupBackend = "docker_container";
+            }
 
             capsule::sdk::ProcessSpec spec;
             if (capsuleSandbox == "docker") {
@@ -269,8 +299,10 @@ int main(int argc, char** argv)
                                          capsuleArgs.begin(), capsuleArgs.end());
                 for (const std::string& mount : capsuleMounts)
                     container.mounts.push_back(parseMount(mount));
-                container.mounts.push_back(
-                    capsule::sdk::ContainerMount{promptDir, capsulePromptDir, true});
+                container.name = "takt-{attempt_id}";
+                container.mounts.push_back(capsule::sdk::ContainerMount{
+                    promptDir + "/takt-attempts/{attempt_id}",
+                    capsulePromptDir, true});
                 container.workdir = capsuleContainerWorkdir;
                 container.network = capsuleNetwork;
                 container.memory = capsuleMemory;

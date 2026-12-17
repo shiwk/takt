@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <map>
 #include <string>
 #include <vector>
@@ -44,17 +45,43 @@ struct Job {
     // Canonical digest of the accepted completion request, used to reject
     // conflicting replays under the same lease.
     std::string completionDigest;
+    // Monotonic lease renewal sequence returned by heartbeat responses.
+    int leaseRenewSeq = 0;
     // Resolved named inputs and adopted named outputs for this attempt.
     std::map<std::string, std::string> inputs;
     // SHA-256 per input or output name when the controller knows it.
     std::map<std::string, std::string> inputHashes;
+    std::map<std::string, std::int64_t> inputSizes;
     std::map<std::string, std::string> outputHashes;
+    std::map<std::string, std::int64_t> outputSizes;
     std::map<std::string, std::string> outputs;
     std::string resultUri;
+    std::string resultSha256;
+    std::int64_t resultSize = -1;
     std::string error;
     // Stable key for the future queue implementation: a duplicate enqueue of
     // the same node in the same flow is the same unit of work.
     std::string idempotencyKey;
 };
+
+struct CompletionOutput {
+    std::string uri;
+    std::string sha256;
+    std::int64_t size = -1;
+};
+
+// Unambiguous canonical description of one completion request. It binds the
+// attempt identity (job, lease, runner) to the complete result content, the
+// same way for the controller and the runner's receipt verification.
+std::string completionRequestDigest(
+    const std::string& jobId,
+    const std::string& leaseId,
+    const std::string& runnerId,
+    bool success,
+    const std::string& resultUri,
+    const std::string& resultSha256,
+    std::int64_t resultSize,
+    const std::map<std::string, CompletionOutput>& outputs,
+    const std::string& error);
 
 } // namespace takt::agent

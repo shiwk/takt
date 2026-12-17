@@ -66,7 +66,7 @@ TEST(DockerChainTest, TwoContainersReadTheirOwnMaterializedInputs)
         "read=lambda u: open(u[7:] if u.startswith('file://') else u).read(); "
         "x=read(p); assert read(a)==x; print(x, end='')"};
     container.mounts.push_back(
-        {promptDir, "/takt-input", true});
+        {promptDir + "/takt-attempts/{attempt_id}", "/takt-input", true});
     container.env_allowlist = {"PATH"};
     container.timeout_seconds = 30;
     const capsule::sdk::ProcessSpec processSpec =
@@ -82,6 +82,8 @@ TEST(DockerChainTest, TwoContainersReadTheirOwnMaterializedInputs)
     runnerConfig.runtime = "capsule";
     runnerConfig.promptHostDir = promptDir;
     runnerConfig.promptContainerDir = "/takt-input";
+    runnerConfig.capabilities = {"task-envelope.v1", "named-outputs.v1",
+                                 "sandbox:read-only", "network:none"};
 
     auto artifacts = std::make_shared<runner::ControllerArtifactStore>(
         "127.0.0.1", controller.port());

@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <map>
 #include <memory>
+#include <stdexcept>
 #include <optional>
 #include <string>
 #include <utility>
@@ -719,8 +721,8 @@ TEST(SchedulerTest, BackfillsAdoptedOutputsForALegacyCompletion)
     // map. Reconcile adopts its result URI under the declared names.
     ASSERT_TRUE(fixture.store->tryCompleteJob(
         claimed[0].id, "runner", claimed[0].leaseId, true,
-        "artifact://jobs/root/result", {}, {}, "", "", 1700000000100));
-    fixture.scheduler->tick();
+        "artifact://jobs/root/result", "", -1, {}, {}, {}, "", 0, "", 1700000000100, Event{}, false));
+    fixture.scheduler->recover();
 
     const auto jobs = fixture.scheduler->listJobs(flow.id);
     const auto rootJob = findByNode(jobs, "root");
@@ -731,6 +733,68 @@ TEST(SchedulerTest, BackfillsAdoptedOutputsForALegacyCompletion)
     ASSERT_EQ(1u, claimed.size());
     EXPECT_EQ("child", claimed[0].nodeId);
     EXPECT_EQ("artifact://jobs/root/result", claimed[0].inputs.at("fields"));
+}
+
+TEST(SchedulerTest, RecoveryDoesNotInventMissingHistoricalMultiOutputs)
+{
+    auto runCase = [](const std::map<std::string, std::string>& initialOutputs,
+                      const bool clearDeclared) {
+        Fixture fixture;
+        FlowSpec spec;
+        spec.name = "historical-multi";
+        FlowNode root;
+        root.id = "root";
+        root.agentId = "worker";
+        root.outputs = {"fields", "warnings"};
+        spec.nodes = {root};
+        const Flow flow = fixture.submit(spec, {makeAgent("worker")});
+        auto claimed = fixture.claim("runner");
+        EXPECT_EQ(1u, claimed.size());
+        if (claimed.size() != 1)
+            throw std::runtime_error("root was not claimed");
+        EXPECT_TRUE(fixture.store->tryCompleteJob(
+            claimed[0].id, "runner", claimed[0].leaseId, true,
+            "artifact://whole", "hash-whole", 3,
+            initialOutputs, {}, {}, "digest", 0, "", 1700000000100,
+            Event{}, false));
+        auto job = fixture.store->getJob(claimed[0].id);
+        EXPECT_TRUE(job.has_value());
+        if (!job)
+            throw std::runtime_error("job missing");
+        if (clearDeclared) {
+            job->declaredOutputs.clear();
+            fixture.store->updateJob(*job);
+        }
+        fixture.scheduler->recover();
+        const auto after = fixture.scheduler->getFlow(flow.id);
+        EXPECT_TRUE(after.has_value());
+        const auto jobs = fixture.scheduler->listJobs(flow.id);
+        return jobs.front();
+    };
+
+    // Whole-result-only historical multi-output job: no names are invented.
+    {
+        const auto job = runCase({}, true);
+        EXPECT_TRUE(job.outputs.empty());
+        EXPECT_EQ("artifact://whole", job.resultUri);
+        EXPECT_EQ(3, job.resultSize);
+    }
+    // Partial manifest keeps only the recorded name; missing warnings stays
+    // pending (no derivation from artifact://whole).
+    {
+        const auto job = runCase({{"fields", "artifact://fields"}}, true);
+        ASSERT_EQ(1u, job.outputs.size());
+        EXPECT_EQ("artifact://fields", job.outputs.at("fields"));
+        EXPECT_FALSE(job.outputs.count("warnings"));
+    }
+    // Complete manifest is preserved untouched.
+    {
+        const auto job = runCase(
+            {{"fields", "artifact://fields"}, {"warnings", "artifact://warnings"}},
+            false);
+        EXPECT_EQ("artifact://fields", job.outputs.at("fields"));
+        EXPECT_EQ("artifact://warnings", job.outputs.at("warnings"));
+    }
 }
 
 TEST(SchedulerTest, LeavesADependentUnclaimedWhileItsInputIsMissing)
@@ -759,7 +823,7 @@ TEST(SchedulerTest, LeavesADependentUnclaimedWhileItsInputIsMissing)
     // Corrupted state: success without a result URI and without outputs.
     ASSERT_TRUE(fixture.store->tryCompleteJob(
         claimed[0].id, "runner", claimed[0].leaseId, true,
-        "", {}, {}, "", "", 1700000000100));
+        "", "", -1, {}, {}, {}, "", 0, "", 1700000000100, Event{}, false));
     fixture.scheduler->tick();
 
     EXPECT_TRUE(fixture.claim("runner").empty());
@@ -1107,4 +1171,142 @@ TEST(SchedulerTest, RejectedSubmitDoesNotChangeTheRegistry)
     const auto originalJobs = fixture.scheduler->listJobs(original.id);
     ASSERT_FALSE(originalJobs.empty());
     EXPECT_EQ("first", originalJobs[0].model);
+}
+
+TEST(SchedulerTest, StrictIsolationRequiresMatchingCapabilities)
+{
+    Fixture fixture;
+    fixture.store->upsertRunner(
+        {"legacy-runner", 1, "fake", 1,
+         {"task-envelope.v1", "named-outputs.v1"}, 0});
+    AgentSpec agent = makeAgent("worker");
+    agent.policy.sandbox = "read-only";
+    agent.policy.network = "none";
+    FlowSpec spec;
+    spec.name = "isolated";
+    FlowNode node;
+    node.id = "root";
+    node.agentId = "worker";
+    spec.nodes = {node};
+
+    fixture.submit(spec, {agent});
+    EXPECT_TRUE(fixture.claim("legacy-runner").empty());
+    const auto waiting = fixture.scheduler->waitingJobs("legacy-runner");
+    ASSERT_EQ(1u, waiting.size());
+    EXPECT_NE(std::string::npos, waiting[0].reason.find("sandbox read-only"));
+
+    fixture.store->upsertRunner(
+        {"isolated-runner", 1, "fake", 1,
+         {"task-envelope.v1", "sandbox:read-only", "network:none"}, 0});
+    ASSERT_EQ(1u, fixture.claim("isolated-runner").size());
+}
+
+TEST(SchedulerTest, MultiOutputJobsRequireNamedOutputCapability)
+{
+    Fixture fixture;
+    fixture.store->upsertRunner(
+        {"old-runner", 1, "fake", 1, {"task-envelope.v1"}, 0});
+
+    FlowSpec spec;
+    spec.name = "split";
+    FlowNode node;
+    node.id = "split";
+    node.agentId = "worker";
+    node.outputs = {"alpha", "beta"};
+    spec.nodes = {node};
+
+    fixture.submit(spec, {makeAgent("worker")});
+    EXPECT_TRUE(fixture.claim("old-runner").empty());
+    const auto waiting = fixture.scheduler->waitingJobs("old-runner");
+    ASSERT_EQ(1u, waiting.size());
+    EXPECT_NE(std::string::npos, waiting[0].reason.find("named-outputs.v1"));
+
+    fixture.store->upsertRunner(
+        {"new-runner", 1, "fake", 1,
+         {"task-envelope.v1", "named-outputs.v1"}, 0});
+    ASSERT_EQ(1u, fixture.claim("new-runner").size());
+}
+
+TEST(SchedulerTest, HeartbeatReturnsIncreasingRenewSequence)
+{
+    Fixture fixture;
+    fixture.submit(twoNodeFlow(), {makeAgent("worker")});
+    const auto claimed = fixture.claim("runner");
+    ASSERT_EQ(1u, claimed.size());
+
+    Timestamp firstExpiry = 0;
+    int firstSeq = 0;
+    ASSERT_TRUE(fixture.scheduler->heartbeatJob(
+        claimed[0].id, "runner", claimed[0].leaseId, &firstExpiry, &firstSeq));
+    EXPECT_GT(firstSeq, 0);
+    EXPECT_GT(firstExpiry, 0);
+
+    fixture.clock->advance(100);
+    Timestamp secondExpiry = 0;
+    int secondSeq = 0;
+    ASSERT_TRUE(fixture.scheduler->heartbeatJob(
+        claimed[0].id, "runner", claimed[0].leaseId, &secondExpiry, &secondSeq));
+    EXPECT_EQ(firstSeq + 1, secondSeq);
+    EXPECT_GT(secondExpiry, firstExpiry);
+}
+
+TEST(SchedulerTest, RejectsResultUriConflictingWithNamedOutput)
+{
+    Fixture fixture;
+    FlowSpec spec;
+    spec.name = "conflict";
+    FlowNode node;
+    node.id = "root";
+    node.agentId = "worker";
+    node.outputs = {"report"};
+    spec.nodes = {node};
+
+    fixture.submit(spec, {makeAgent("worker")});
+    const auto claimed = fixture.claim("runner");
+    ASSERT_EQ(1u, claimed.size());
+
+    std::map<std::string, CompletionOutput> outputs;
+    outputs["report"] = {"artifact://jobs/root/two", "hash-two", 3};
+    const CompleteResult result = fixture.scheduler->complete(
+        claimed[0].id, "runner", claimed[0].leaseId, true,
+        "artifact://jobs/root/one", "hash-one", outputs, "");
+    EXPECT_FALSE(result.accepted);
+    EXPECT_NE(std::string::npos, result.reason.find("result_uri conflicts"));
+}
+
+TEST(SchedulerTest, FailedCompletionReplayReturnsOriginalDecision)
+{
+    Fixture fixture;
+    FlowSpec spec;
+    spec.name = "retry-replay";
+    FlowNode node;
+    node.id = "root";
+    node.agentId = "worker";
+    spec.nodes = {node};
+
+    const Flow flow = fixture.submit(spec, {makeAgent("worker")});
+    const auto claimed = fixture.claim("runner");
+    ASSERT_EQ(1u, claimed.size());
+
+    const CompleteResult first = fixture.scheduler->complete(
+        claimed[0].id, "runner", claimed[0].leaseId, false, "", "transient");
+    ASSERT_TRUE(first.accepted) << first.reason;
+    const auto retryEvents = fixture.scheduler->listEvents(flow.id);
+    const std::size_t retryCount = countEvents(retryEvents, "job.retry_scheduled");
+    EXPECT_EQ(1u, retryCount);
+
+    const CompleteResult replay = fixture.scheduler->complete(
+        claimed[0].id, "runner", claimed[0].leaseId, false, "", "transient");
+    EXPECT_TRUE(replay.accepted) << replay.reason;
+    EXPECT_EQ(1u, countEvents(fixture.scheduler->listEvents(flow.id), "job.retry_scheduled"));
+
+    const CompleteResult conflict = fixture.scheduler->complete(
+        claimed[0].id, "runner", claimed[0].leaseId, false, "", "different");
+    EXPECT_FALSE(conflict.accepted);
+    EXPECT_NE(std::string::npos, conflict.reason.find("conflict"));
+
+    const auto job = findByNode(fixture.scheduler->listJobs(flow.id), "root");
+    ASSERT_TRUE(job.has_value());
+    EXPECT_EQ(JobStatus::Queued, job->status);
+    EXPECT_EQ(1, job->attempts);
 }

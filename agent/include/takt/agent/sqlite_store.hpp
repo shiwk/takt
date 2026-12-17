@@ -42,6 +42,10 @@ public:
     void updateJob(const Job& job) override;
     std::vector<Job> listJobs() const override;
     std::vector<Job> listJobs(const std::string& flowId) const override;
+    std::vector<Job> listRunningJobs() const override;
+    std::vector<Job> listFailedJobs() const override;
+    std::vector<Job> listQueuedJobs(Timestamp nowMs) const override;
+    std::vector<Flow> listNonTerminalFlows() const override;
 
     bool tryMarkRunning(const std::string& jobId,
                         const std::string& runnerId,
@@ -53,11 +57,17 @@ public:
                         const std::string& leaseId,
                         bool success,
                         const std::string& resultUri,
+                        const std::string& resultSha256,
+                        std::int64_t resultSize,
                         const std::map<std::string, std::string>& outputs,
                         const std::map<std::string, std::string>& outputHashes,
+                        const std::map<std::string, std::int64_t>& outputSizes,
                         const std::string& completionDigest,
+                        Timestamp retryAvailableAtMs,
                         const std::string& error,
-                        Timestamp nowMs) override;
+                        Timestamp nowMs,
+                        const Event& completionEvent,
+                        bool markFlowPending) override;
     bool tryHeartbeatJob(const std::string& jobId,
                          const std::string& runnerId,
                          const std::string& leaseId,
@@ -65,6 +75,12 @@ public:
                          Timestamp leaseMs) override;
     bool tryReclaimExpired(const std::string& jobId, Timestamp nowMs) override;
 
+    bool findAttemptReceipt(const std::string& jobId,
+                            const std::string& leaseId,
+                            Job& out) const override;
+    void markFlowPending(const std::string& flowId) override;
+    std::vector<std::string> listPendingFlows() const override;
+    void clearFlowPending(const std::string& flowId) override;
     void appendEvent(const Event& event) override;
     std::vector<Event> listEvents(const std::string& flowId,
                                   std::uint64_t afterSeq) const override;
