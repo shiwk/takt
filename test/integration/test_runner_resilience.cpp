@@ -138,7 +138,16 @@ public:
     RuntimeResult run(const agent::TaskEnvelope&, const AbortFn&) override
     {
         runs.fetch_add(1);
-        return {true, "artifact://jobs/job-race/result", {}};
+        RuntimeResult result{true, "artifact://jobs/job-race/result", {}};
+        result.usage.present = true;
+        result.usage.source = "offline-runtime";
+        result.usage.eventId = "usage-job-race";
+        result.usage.model = "sim-model";
+        result.usage.unit = "tokens";
+        result.usage.measure = "measured";
+        result.usage.hasTotal = true;
+        result.usage.total = 10;
+        return result;
     }
     std::atomic<int> runs{0};
 };
@@ -147,9 +156,10 @@ class ScriptedCompletionServer {
 public:
     enum class Mode { LeaseLostDuringRetry, LostResponse, ReceiptMismatch,
                       ReceiptContentMismatch, ReceiptQueryFails,
-                      LegacyAcceptedOnly };
+                      LegacyAcceptedOnly, DelayedUsage };
     explicit ScriptedCompletionServer(Mode mode) : mode_(mode)
     {
+        started_ = std::chrono::steady_clock::now();
         listener_ = ::socket(AF_INET, SOCK_STREAM, 0);
         int reuse = 1;
         ::setsockopt(listener_, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
@@ -182,6 +192,9 @@ public:
     int completeCount() const { return completeCount_.load(); }
     int receiptCount() const { return receiptCount_.load(); }
     int heartbeatCount() const { return heartbeatCount_.load(); }
+    int usageCount() const { return usageCount_.load(); }
+    long long completeArrivalMs() const { return completeArrivalMs_.load(); }
+    long long usageResponseMs() const { return usageResponseMs_.load(); }
 
 private:
     void acceptLoop()
@@ -260,6 +273,18 @@ private:
             respond(client, 200, leaseBody());
             return;
         }
+        if (method == "POST" && path == "/v1/jobs/job-race/usage") {
+            usageCount_.fetch_add(1);
+            if (mode_ == Mode::DelayedUsage) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+                usageResponseMs_.store(std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - started_).count());
+                respond(client, 503, "{}");
+                return;
+            }
+            respond(client, 200, "{\"accepted\":true,\"result\":\"recorded\"}");
+            return;
+        }
         if (method == "POST" && path == "/v1/jobs/job-race/heartbeat") {
             const int count = heartbeatCount_.fetch_add(1) + 1;
             bool observedComplete = false;
@@ -283,11 +308,23 @@ private:
         }
         if (method == "POST" && path == "/v1/jobs/job-race/complete") {
             completeCount_.fetch_add(1);
+            completeArrivalMs_.store(std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - started_).count());
             {
                 std::lock_guard<std::mutex> lock(stateMutex_);
                 completeSeen_ = true;
             }
-            if (mode_ == Mode::LeaseLostDuringRetry) {
+            if (mode_ == Mode::DelayedUsage) {
+                const std::string expectedUri = "artifact://jobs/job-race/result";
+                const std::string expectedDigest = agent::completionRequestDigest(
+                    "job-race", "lease-1", "r1", true, expectedUri, "", -1, {}, "");
+                respond(client, 200,
+                        "{\"accepted\":true,\"job_id\":\"job-race\","
+                        "\"lease_id\":\"lease-1\",\"decision\":\"accepted\","
+                        "\"status\":\"succeeded\",\"result_uri\":\""
+                        + expectedUri + "\",\"completion_digest\":\""
+                        + expectedDigest + "\"}");
+            } else if (mode_ == Mode::LeaseLostDuringRetry) {
                 respond(client, 503, "{}");
             } else if (mode_ == Mode::LostResponse) {
                 respond(client, 503, "{}");
@@ -344,6 +381,10 @@ private:
     std::atomic<int> completeCount_{0};
     std::atomic<int> receiptCount_{0};
     std::atomic<int> heartbeatCount_{0};
+    std::atomic<int> usageCount_{0};
+    std::atomic<long long> completeArrivalMs_{0};
+    std::atomic<long long> usageResponseMs_{0};
+    std::chrono::steady_clock::time_point started_;
     std::mutex stateMutex_;
     bool completeSeen_ = false;
 };
@@ -393,6 +434,7 @@ TEST(RunnerResilienceTest, LostCompleteResponseQueriesReceiptWithoutRerun)
     EXPECT_EQ(1, runtime->runs.load());
     EXPECT_EQ(6, server.completeCount());
     EXPECT_EQ(1, server.receiptCount());
+    EXPECT_EQ(1, server.usageCount());
     EXPECT_EQ("accepted", runner.completionOutcome("job-race"));
     runner.stop();
 }
@@ -428,6 +470,29 @@ TEST(RunnerResilienceTest, LegacyAcceptedResponseQueriesReceipt)
     EXPECT_EQ(1, server.receiptCount());
     EXPECT_EQ("accepted", runner.completionOutcome("job-race"));
     runner.stop();
+}
+
+TEST(RunnerResilienceTest, DelayedUsageEndpointDoesNotBlockCompletionOrStop)
+{
+    ScriptedCompletionServer server(
+        ScriptedCompletionServer::Mode::DelayedUsage);
+    auto runtime = std::make_shared<CountingRuntime>();
+    Runner runner(completionConfig(server.port()), runtime);
+    runner.start();
+    ASSERT_TRUE(waitFor([&] {
+        return runtime->runs.load() == 1 && runner.activeJobs() == 0;
+    }, 2500));
+    EXPECT_EQ(1, runtime->runs.load());
+    EXPECT_EQ(1, server.completeCount());
+    EXPECT_LT(server.completeArrivalMs(), 1000);
+    EXPECT_TRUE(server.usageResponseMs() == 0
+                || server.completeArrivalMs() < server.usageResponseMs());
+    EXPECT_EQ("accepted", runner.completionOutcome("job-race"));
+    const auto stopStarted = std::chrono::steady_clock::now();
+    runner.stop();
+    const auto stopMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - stopStarted).count();
+    EXPECT_LT(stopMs, 500);
 }
 
 TEST(RunnerResilienceTest, ReceiptContentMismatchReportsConflict)

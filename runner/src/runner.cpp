@@ -501,6 +501,16 @@ std::vector<CleanupMarker> collectCleanupPending(const Runner::Config& config)
     return markers;
 }
 
+
+std::string usageReportBody(const Runner::Config& config,
+                            const agent::Job& job,
+                            const agent::UsageData& usage)
+{
+    return "{\"runner_id\":" + quote(config.id)
+        + ",\"lease_id\":" + quote(job.leaseId)
+        + ",\"usage\":" + agent::usageDataToJson(usage) + "}";
+}
+
 std::string outputsJson(const RuntimeResult& result)
 {
     std::string body;
@@ -536,6 +546,7 @@ public:
         , client_(io, config.host, config.port, 5000)
         , heartbeatTimer_(io)
         , retryTimer_(io)
+        , usageGraceTimer_(io)
         , heartbeatIntervalMs_(std::max(200, config.leaseSeconds * 1000 / 3))
     {
     }
@@ -608,6 +619,13 @@ public:
                 } catch (...) {
                     result = {false, {}, "runtime failed"};
                 }
+            }
+            if (self->config_.reportUsage && result.usage.present
+                && !self->stopping_.load()) {
+                const agent::UsageData usage = result.usage;
+                asio::post(self->io_, [self, usage]() {
+                    self->startUsageReport(usage);
+                });
             }
             if (cleanupRegistered && managedCleanup) {
                 if (result.cleanupPending) {
@@ -741,14 +759,66 @@ private:
                      });
     }
 
+    void startUsageReport(const agent::UsageData& usage)
+    {
+        if (stopping_.load() || finished_.load()) {
+            usageFinished_ = true;
+            maybeProceedCompletion();
+            return;
+        }
+        std::string validationError;
+        if (!agent::validateUsageData(usage, validationError)) {
+            std::cerr << "takt_runner: usage report failed job=" << job_.id
+                      << " lease=" << job_.leaseId << " detail="
+                      << validationError << "\n";
+            usageFinished_ = true;
+            maybeProceedCompletion();
+            return;
+        }
+        usageStarted_ = true;
+        auto self = shared_from_this();
+        auto client = std::make_shared<http::AsyncHttpClient>(
+            io_, config_.host, config_.port, 2000, false);
+        const std::string body = usageReportBody(config_, job_, usage);
+        client->post("/v1/jobs/" + job_.id + "/usage", body,
+                     [self, client, body](http::AsyncHttpClient::Result result) {
+                         (void)body;
+                         if ((!result.ok
+                              || result.body.find("\"accepted\":true")
+                                  == std::string::npos)
+                             && !self->stopping_.load()
+                             && !self->finished_.load()) {
+                             std::cerr << "takt_runner: usage report failed job="
+                                       << self->job_.id << " lease="
+                                       << self->job_.leaseId << " detail="
+                                       << (result.error.empty()
+                                               ? "HTTP " + std::to_string(result.status)
+                                               : result.error)
+                                       << "\n";
+                         }
+                         self->usageFinished_ = true;
+                         self->maybeProceedCompletion();
+                     });
+    }
+
+    void maybeProceedCompletion()
+    {
+        if (!completionReady_ || completionSent_ || stopping_.load()
+            || finished_.load())
+            return;
+        completionSent_ = true;
+        usageGraceTimer_.cancel();
+        if (pendingLeaseLost_ || leaseLost_.load()) {
+            finish();
+            return;
+        }
+        sendComplete(pendingCompletionBody_, 0);
+    }
+
     void onRuntimeDone(const RuntimeResult& result)
     {
         if (stopping_.load() || finished_.load())
             return;
-        if (leaseLost_.load()) {
-            finish();
-            return;
-        }
 
         std::map<std::string, agent::CompletionOutput> completedOutputs;
         for (const auto& entry : result.outputs) {
@@ -762,7 +832,7 @@ private:
             job_.id, job_.leaseId, config_.id, result.success, result.resultUri,
             result.sha256, result.size, completedOutputs, result.error);
         completeResultUri_ = result.resultUri;
-        const std::string body =
+        pendingCompletionBody_ =
             "{\"runner_id\":" + quote(config_.id)
             + ",\"lease_id\":" + quote(job_.leaseId)
             + ",\"success\":" + (result.success ? "true" : "false")
@@ -771,7 +841,21 @@ private:
             + ",\"result_size\":" + std::to_string(result.size)
             + ",\"outputs\":{" + outputsJson(result) + "}"
             + ",\"error\":" + quote(result.error) + "}";
-        sendComplete(body, 0);
+        pendingLeaseLost_ = leaseLost_.load();
+        completionReady_ = true;
+        if (usageStarted_ && !usageFinished_) {
+            // Give a responsive metering endpoint a tiny bounded head start
+            // so normal executions record usage before completion; a slow or
+            // unresponsive endpoint never holds completion past this grace.
+            auto self = shared_from_this();
+            usageGraceTimer_.expires_after(std::chrono::milliseconds(20));
+            usageGraceTimer_.async_wait([self](beast::error_code error) {
+                if (!error)
+                    self->maybeProceedCompletion();
+            });
+            return;
+        }
+        maybeProceedCompletion();
     }
 
     std::string outcomeFromReceipt(const rapidjson::Document& document,
@@ -939,6 +1023,7 @@ private:
         stopping_.store(true);
         heartbeatTimer_.cancel();
         retryTimer_.cancel();
+        usageGraceTimer_.cancel();
         client_.stop();
         if (worker_.joinable()
             && worker_.get_id() != std::this_thread::get_id())
@@ -962,6 +1047,13 @@ private:
     http::AsyncHttpClient client_;
     asio::steady_timer heartbeatTimer_;
     asio::steady_timer retryTimer_;
+    asio::steady_timer usageGraceTimer_;
+    bool usageStarted_ = false;
+    bool usageFinished_ = false;
+    bool completionReady_ = false;
+    bool completionSent_ = false;
+    bool pendingLeaseLost_ = false;
+    std::string pendingCompletionBody_;
     std::thread worker_;
     std::function<void(const std::string&, const std::string&)> outcome_;
     std::string completionDigest_;

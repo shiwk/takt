@@ -14,10 +14,12 @@
 #include <functional>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <set>
 #include <stdexcept>
 #include <system_error>
 #include <thread>
+#include <tuple>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -345,6 +347,281 @@ const RunnerInfo* findRunner(const std::vector<RunnerInfo>& runners, const std::
     }
     return nullptr;
 }
+
+std::string usageConflictJson(const agent::UsageConflict& c)
+{
+    return "{\"reason\":" + quote(c.reason)
+        + ",\"job_id\":" + quote(c.jobId)
+        + ",\"lease_id\":" + quote(c.leaseId)
+        + ",\"existing_source\":" + quote(c.existingSource)
+        + ",\"existing_event_id\":" + quote(c.existingEventId)
+        + ",\"incoming_source\":" + quote(c.incomingSource)
+        + ",\"incoming_event_id\":" + quote(c.incomingEventId)
+        + ",\"incoming_total\":"
+        + (c.incomingTotal >= 0 ? std::to_string(c.incomingTotal) : "null")
+        + ",\"received_at_ms\":" + std::to_string(c.receivedAtMs) + "}";
+}
+
+std::string attemptDecision(const agent::Job* receipt,
+                            const agent::AttemptDispatch& dispatch)
+{
+    if (receipt) {
+        if (receipt->status == agent::JobStatus::Succeeded)
+            return "accepted";
+        if (receipt->status == agent::JobStatus::Queued)
+            return "retry_scheduled";
+        return "failed";
+    }
+    if (dispatch.state == "completed")
+        return "unknown";
+    return dispatch.state;
+}
+
+std::string buildFlowUsageJson(agent::StateStore& store,
+                               const std::string& flowId,
+                               std::string& error)
+{
+    error.clear();
+    const auto jobs = store.listJobs(flowId);
+    const auto attempts = store.listAttemptDispatches(flowId);
+    const auto conflicts = store.listUsageConflicts(flowId);
+    std::map<std::string, std::vector<const agent::UsageConflict*>> conflictsByAttempt;
+    for (const auto& conflict : conflicts) {
+        conflictsByAttempt[conflict.jobId + "\x1f" + conflict.leaseId]
+            .push_back(&conflict);
+    }
+
+    struct Group {
+        __int128 total = 0;
+        int count = 0;
+    };
+    std::map<std::tuple<std::string, std::string, std::string, std::string>, Group> groups;
+    std::set<std::string> currencies;
+    int reported = 0;
+    int missing = 0;
+    int unreadableAttempts = 0;
+    int unknownMeasure = 0;
+    int measured = 0;
+    int estimated = 0;
+    int partial = 0;
+    int attemptCount = static_cast<int>(attempts.size());
+    int conflictCount = static_cast<int>(conflicts.size());
+
+    std::string attemptsJson = "[";
+    std::string pendingJson = "[";
+    bool firstAttempt = true;
+    bool firstPending = true;
+    for (const auto& dispatch : attempts) {
+        agent::UsageData usage;
+        std::string usageReadError;
+        const agent::UsageReadStatus readStatus = store.readAttemptUsage(
+            dispatch.jobId, dispatch.leaseId, usage, &usageReadError);
+        const bool hasUsage = readStatus == agent::UsageReadStatus::Recorded;
+        const bool unreadable = readStatus == agent::UsageReadStatus::Unreadable;
+        agent::Job receipt;
+        const bool hasReceipt = store.findAttemptReceipt(
+            dispatch.jobId, dispatch.leaseId, receipt);
+        const std::string decision = attemptDecision(
+            hasReceipt ? &receipt : nullptr, dispatch);
+        std::string usageStatus = "missing";
+        std::string measure = "unknown";
+        bool hasTotal = false;
+        std::int64_t total = 0;
+        const std::string effectiveModel = usage.model.empty()
+            ? dispatch.model : usage.model;
+        if (unreadable) {
+            ++unreadableAttempts;
+            usageStatus = "unreadable";
+        } else if (hasUsage) {
+            ++reported;
+            measure = usage.measure;
+            if (measure == "unknown") {
+                ++unknownMeasure;
+                usageStatus = "unknown";
+            } else {
+                usageStatus = "reported";
+                hasTotal = usage.hasTotal;
+                total = usage.total;
+                if (measure == "measured") ++measured;
+                else if (measure == "estimated") ++estimated;
+                else if (measure == "partial") ++partial;
+                if (hasTotal) {
+                    const std::string model = effectiveModel;
+                    const std::string currency = usage.currency.empty()
+                        ? "unknown" : usage.currency;
+                    auto& group = groups[std::make_tuple(model, usage.unit,
+                                                         measure, currency)];
+                    group.total += static_cast<__int128>(total);
+                    ++group.count;
+                }
+            }
+            currencies.insert(usage.currency);
+        } else if (!unreadable) {
+            ++missing;
+        }
+        if (unreadable || !hasUsage || usage.measure == "unknown") {
+            if (!firstPending)
+                pendingJson += ',';
+            firstPending = false;
+            pendingJson += "{\"job_id\":" + quote(dispatch.jobId)
+                + ",\"lease_id\":" + quote(dispatch.leaseId)
+                + ",\"state\":" + quote(dispatch.state)
+                + ",\"decision\":" + quote(decision)
+                + ",\"reason\":"
+                + quote(unreadable ? "usage_record_unreadable"
+                                   : (hasUsage ? "unknown_measure" : "missing"))
+                + "}";
+        }
+        if (!firstAttempt)
+            attemptsJson += ',';
+        firstAttempt = false;
+        attemptsJson += "{\"job_id\":" + quote(dispatch.jobId)
+            + ",\"lease_id\":" + quote(dispatch.leaseId)
+            + ",\"flow_id\":" + quote(dispatch.flowId)
+            + ",\"node_id\":" + quote(dispatch.nodeId)
+            + ",\"runner_id\":" + quote(dispatch.runnerId)
+            + ",\"runtime\":" + quote(dispatch.runtime)
+            + ",\"model\":" + quote(dispatch.model)
+            + ",\"state\":" + quote(dispatch.state)
+            + ",\"decision\":" + quote(decision)
+            + ",\"started_at_ms\":" + std::to_string(dispatch.startedAtMs)
+            + ",\"usage\":{";
+        if (unreadable) {
+            attemptsJson += "\"status\":\"unreadable\","
+                            "\"measure\":\"unknown\",\"total\":null,"
+                            "\"error\":\"existing usage record is unreadable; "
+                            "manual review required\","
+                            "\"currency\":\"unknown\"";
+        } else if (hasUsage) {
+            attemptsJson += "\"status\":" + quote(usageStatus)
+                + ",\"source\":" + quote(usage.source)
+                + ",\"event_id\":" + quote(usage.eventId)
+                + ",\"model\":" + quote(effectiveModel)
+                + ",\"unit\":" + quote(usage.unit)
+                + ",\"measure\":" + quote(usage.measure)
+                + ",\"total\":"
+                + (usage.hasTotal ? std::to_string(usage.total) : "null")
+                + ",\"details\":" + int64MapJson(usage.details)
+                + ",\"occurred_at_ms\":" + std::to_string(usage.occurredAtMs)
+                + ",\"received_at_ms\":" + std::to_string(usage.receivedAtMs)
+                + ",\"currency\":"
+                + quote(usage.currency.empty() ? "unknown" : usage.currency);
+        } else {
+            attemptsJson += "\"status\":\"missing\",\"measure\":\"unknown\","
+                            "\"total\":null,\"currency\":\"unknown\"";
+        }
+        attemptsJson += "},\"conflicts\":[";
+        const auto foundConflicts = conflictsByAttempt.find(
+            dispatch.jobId + "\x1f" + dispatch.leaseId);
+        if (foundConflicts != conflictsByAttempt.end()) {
+            bool firstConflict = true;
+            for (const auto* conflict : foundConflicts->second) {
+                if (!firstConflict)
+                    attemptsJson += ',';
+                firstConflict = false;
+                attemptsJson += usageConflictJson(*conflict);
+            }
+        }
+        attemptsJson += "]}";
+    }
+    attemptsJson += "]";
+    pendingJson += "]";
+
+    std::string totalsJson = "[";
+    bool firstGroup = true;
+    bool overflow = false;
+    bool hasSingleTotal = groups.size() == 1;
+    std::int64_t knownTotal = 0;
+    for (const auto& entry : groups) {
+        if (entry.second.total > static_cast<__int128>(
+                std::numeric_limits<std::int64_t>::max())) {
+            overflow = true;
+            break;
+        }
+        if (!firstGroup)
+            totalsJson += ',';
+        firstGroup = false;
+        const std::int64_t amount = static_cast<std::int64_t>(entry.second.total);
+        if (hasSingleTotal)
+            knownTotal = amount;
+        totalsJson += "{\"model\":" + quote(std::get<0>(entry.first))
+            + ",\"unit\":" + quote(std::get<1>(entry.first))
+            + ",\"measure\":" + quote(std::get<2>(entry.first))
+            + ",\"currency\":" + quote(std::get<3>(entry.first))
+            + ",\"total\":" + std::to_string(amount)
+            + ",\"attempts\":" + std::to_string(entry.second.count) + "}";
+    }
+    totalsJson += "]";
+    if (overflow) {
+        error = "usage summary overflow";
+        return {};
+    }
+
+    long long jobAttempts = 0;
+    for (const auto& job : jobs)
+        jobAttempts += job.attempts;
+    const long long unrecorded = std::max<long long>(
+        0, jobAttempts - static_cast<long long>(attempts.size()));
+    const bool denominatorComplete = unrecorded == 0;
+    const bool comparable = groups.size() <= 1;
+    const bool complete = attemptCount > 0 && denominatorComplete
+        && missing == 0 && unreadableAttempts == 0 && unknownMeasure == 0
+        && estimated == 0 && partial == 0 && conflictCount == 0 && !overflow;
+    const bool needsReview = conflictCount > 0 || unreadableAttempts > 0;
+    const std::string statusLabel = complete ? "complete"
+        : (conflictCount > 0 ? "conflict"
+            : (unreadableAttempts > 0 ? "needs_review" : "incomplete"));
+    const std::string usageStatus = attemptCount == 0 ? "no_attempts"
+        : (unreadableAttempts > 0 ? "needs_review"
+            : (reported == 0 ? "unavailable"
+                             : (complete ? "complete" : "partial")));
+    std::set<std::string> groupCurrencies;
+    for (const auto& entry : groups)
+        groupCurrencies.insert(std::get<3>(entry.first));
+    std::string currencyLabel = "unknown";
+    if (groupCurrencies.size() == 1)
+        currencyLabel = *groupCurrencies.begin();
+    else if (groupCurrencies.size() > 1)
+        currencyLabel = "mixed";
+
+    std::string conflictsJson = "[";
+    bool firstConflict = true;
+    for (const auto& conflict : conflicts) {
+        if (!firstConflict)
+            conflictsJson += ',';
+        firstConflict = false;
+        conflictsJson += usageConflictJson(conflict);
+    }
+    conflictsJson += "]";
+
+    return "{\"flow_id\":" + quote(flowId)
+        + ",\"summary\":{"
+        + "\"attempt_count\":" + std::to_string(attemptCount)
+        + ",\"reported_attempts\":" + std::to_string(reported)
+        + ",\"missing_attempts\":" + std::to_string(missing)
+        + ",\"unreadable_attempts\":" + std::to_string(unreadableAttempts)
+        + ",\"unknown_measure_attempts\":" + std::to_string(unknownMeasure)
+        + ",\"measured_attempts\":" + std::to_string(measured)
+        + ",\"estimated_attempts\":" + std::to_string(estimated)
+        + ",\"partial_attempts\":" + std::to_string(partial)
+        + ",\"conflict_count\":" + std::to_string(conflictCount)
+        + ",\"complete\":" + (complete ? "true" : "false")
+        + ",\"needs_review\":" + (needsReview ? "true" : "false")
+        + ",\"status\":" + quote(statusLabel)
+        + ",\"usage_status\":" + quote(usageStatus)
+        + ",\"denominator_complete\":" + (denominatorComplete ? "true" : "false")
+        + ",\"historical_unrecorded_attempts\":" + std::to_string(unrecorded)
+        + ",\"comparable\":" + (comparable ? "true" : "false")
+        + ",\"known_total\":"
+        + (hasSingleTotal ? std::to_string(knownTotal) : "null")
+        + ",\"totals\":" + totalsJson
+        + ",\"currency\":" + quote(currencyLabel)
+        + ",\"pending_attempts\":" + pendingJson
+        + ",\"conflicts\":" + conflictsJson
+        + "},\"attempts\":" + attemptsJson + "}";
+}
+
+
 
 } // namespace
 
@@ -926,6 +1203,17 @@ http::Response Controller::handle(const http::Request& request)
                     return errorResponse(409, "flow could not be canceled");
                 return jsonResponse(200, "{\"canceled\":true}");
             }
+
+            if (segments.size() == 4 && segments[3] == "usage"
+                && request.method == "GET") {
+                if (!scheduler_->getFlow(flowId))
+                    return errorResponse(404, "flow not found");
+                std::string error;
+                const std::string body = buildFlowUsageJson(*store_, flowId, error);
+                if (!error.empty())
+                    return errorResponse(500, error);
+                return jsonResponse(200, body);
+            }
         }
 
         if (segments.size() == 3 && segments[0] == "v1" && segments[1] == "runners"
@@ -1027,6 +1315,72 @@ http::Response Controller::handle(const http::Request& request)
                     + ",\"lease_expires_at_ms\":"
                     + std::to_string(leaseExpiresAtMs)
                     + ",\"renew_seq\":" + std::to_string(renewSeq) + "}");
+        }
+
+        if (segments.size() == 4 && segments[0] == "v1" && segments[1] == "jobs"
+            && segments[3] == "usage" && request.method == "POST") {
+            std::string duplicateError;
+            if (!agent::validateJsonNoDuplicateKeys(request.body, duplicateError))
+                return errorResponse(400, duplicateError);
+            const rapidjson::Document document = agent::parseJsonObject(request.body);
+            const std::string runnerId = agent::jsonString(document, "runner_id");
+            if (runnerId.empty())
+                return errorResponse(400, "runner_id is required");
+            const std::string leaseId = agent::jsonString(document, "lease_id");
+            if (leaseId.empty())
+                return errorResponse(400, "lease_id is required");
+            const auto usageIt = document.FindMember("usage");
+            if (usageIt == document.MemberEnd())
+                return errorResponse(400, "usage is required");
+            agent::UsageData usage;
+            std::string usageError;
+            if (!agent::parseUsageObject(usageIt->value, usage, usageError))
+                return errorResponse(400, usageError);
+            agent::UsageConflict conflict;
+            std::string recordError;
+            const agent::UsageRecordOutcome outcome = store_->recordAttemptUsage(
+                segments[2], leaseId, runnerId, usage, clock_->nowMs(),
+                &conflict, &recordError);
+            if (outcome == agent::UsageRecordOutcome::Recorded) {
+                return jsonResponse(
+                    200,
+                    "{\"accepted\":true,\"result\":\"recorded\",\"job_id\":"
+                        + quote(segments[2]) + ",\"lease_id\":" + quote(leaseId)
+                        + "}");
+            }
+            if (outcome == agent::UsageRecordOutcome::Duplicate) {
+                return jsonResponse(
+                    200,
+                    "{\"accepted\":true,\"result\":\"duplicate\",\"job_id\":"
+                        + quote(segments[2]) + ",\"lease_id\":" + quote(leaseId)
+                        + ",\"deduplicated\":true}");
+            }
+            if (outcome == agent::UsageRecordOutcome::Conflict) {
+                return jsonResponse(
+                    409,
+                    "{\"accepted\":false,\"result\":\"conflict\",\"reason\":"
+                        + quote(conflict.reason) + ",\"job_id\":"
+                        + quote(segments[2]) + ",\"lease_id\":" + quote(leaseId)
+                        + "}");
+            }
+            if (outcome == agent::UsageRecordOutcome::WrongExecutor) {
+                return jsonResponse(
+                    409,
+                    "{\"accepted\":false,\"result\":\"wrong_executor\","
+                    "\"error\":\"runner_id does not own this attempt\"}");
+            }
+            if (outcome == agent::UsageRecordOutcome::Invalid) {
+                return errorResponse(400, recordError.empty()
+                    ? "usage is invalid" : recordError);
+            }
+            if (outcome == agent::UsageRecordOutcome::UnreadableExisting) {
+                return jsonResponse(
+                    409,
+                    "{\"accepted\":false,\"result\":\"existing_usage_unreadable\","
+                    "\"error\":\"existing usage record is unreadable; "
+                    "manual review required\"}");
+            }
+            return errorResponse(404, "attempt not found");
         }
 
         if (segments.size() == 4 && segments[0] == "v1" && segments[1] == "jobs"

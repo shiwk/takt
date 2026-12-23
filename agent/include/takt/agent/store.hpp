@@ -11,6 +11,7 @@
 #include "takt/agent/event.hpp"
 #include "takt/agent/flow.hpp"
 #include "takt/agent/job.hpp"
+#include "takt/agent/usage.hpp"
 
 namespace takt::agent {
 
@@ -115,6 +116,31 @@ public:
     virtual std::vector<std::string> listPendingFlows() const = 0;
     virtual void clearFlowPending(const std::string& flowId) = 0;
 
+    // Lease dispatch and usage records are independent from completion
+    // receipts. Dispatch rows are created atomically with the lease.
+    virtual std::optional<AttemptDispatch> findAttemptDispatch(
+        const std::string& jobId, const std::string& leaseId) const = 0;
+    virtual std::vector<AttemptDispatch> listAttemptDispatches(
+        const std::string& flowId) const = 0;
+    virtual void markAttemptState(const std::string& jobId,
+                                  const std::string& leaseId,
+                                  const std::string& state,
+                                  Timestamp nowMs) = 0;
+    virtual UsageRecordOutcome recordAttemptUsage(
+        const std::string& jobId,
+        const std::string& leaseId,
+        const std::string& runnerId,
+        const UsageData& usage,
+        Timestamp nowMs,
+        UsageConflict* conflict = nullptr,
+        std::string* error = nullptr) = 0;
+    virtual UsageReadStatus readAttemptUsage(const std::string& jobId,
+                                             const std::string& leaseId,
+                                             UsageData& out,
+                                             std::string* error = nullptr) const = 0;
+    virtual std::vector<UsageConflict> listUsageConflicts(
+        const std::string& flowId) const = 0;
+
     virtual void appendEvent(const Event& event) = 0;
     virtual std::vector<Event> listEvents(const std::string& flowId,
                                           std::uint64_t afterSeq) const = 0;
@@ -191,6 +217,29 @@ public:
     void upsertRunner(const RunnerInfo& runner) override;
     std::vector<RunnerInfo> listRunners() const override;
 
+    std::optional<AttemptDispatch> findAttemptDispatch(
+        const std::string& jobId, const std::string& leaseId) const override;
+    std::vector<AttemptDispatch> listAttemptDispatches(
+        const std::string& flowId) const override;
+    void markAttemptState(const std::string& jobId,
+                          const std::string& leaseId,
+                          const std::string& state,
+                          Timestamp nowMs) override;
+    UsageRecordOutcome recordAttemptUsage(
+        const std::string& jobId,
+        const std::string& leaseId,
+        const std::string& runnerId,
+        const UsageData& usage,
+        Timestamp nowMs,
+        UsageConflict* conflict = nullptr,
+        std::string* error = nullptr) override;
+    UsageReadStatus readAttemptUsage(const std::string& jobId,
+                                     const std::string& leaseId,
+                                     UsageData& out,
+                                     std::string* error = nullptr) const override;
+    std::vector<UsageConflict> listUsageConflicts(
+        const std::string& flowId) const override;
+
 private:
     mutable std::mutex mutex_;
     std::map<std::string, Flow> flows_;
@@ -201,6 +250,10 @@ private:
     std::uint64_t nextEventSeq_ = 0;
     std::map<std::string, RunnerInfo> runners_;
     std::map<std::string, Job> attemptReceipts_;
+    std::map<std::string, AttemptDispatch> attempts_;
+    std::map<std::string, UsageData> attemptUsage_;
+    std::map<std::string, std::string> usageEvents_;
+    std::vector<UsageConflict> usageConflicts_;
     std::set<std::string> pendingFlows_;
 };
 

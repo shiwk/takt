@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -88,6 +89,50 @@ std::optional<Event> readEvent(sqlite3_stmt* stmt)
     return eventFromJson(document);
 }
 
+std::optional<AttemptDispatch> readAttempt(sqlite3* db,
+                                            const std::string& jobId,
+                                            const std::string& leaseId)
+{
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(
+            db, "SELECT attempt_json FROM attempt WHERE job_id=? AND lease_id=?",
+            -1, &stmt, nullptr) != SQLITE_OK)
+        throwSqlite(db, "prepare attempt read");
+    sqlite3_bind_text(stmt, 1, jobId.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, leaseId.c_str(), -1, SQLITE_TRANSIENT);
+    std::optional<AttemptDispatch> result;
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+        AttemptDispatch dispatch;
+        if (attemptDispatchFromJson(textColumn(stmt, 0), dispatch))
+            result = dispatch;
+    }
+    sqlite3_finalize(stmt);
+    return result;
+}
+
+bool writeAttemptState(sqlite3* db, const std::string& jobId,
+                       const std::string& leaseId, const std::string& state,
+                       Timestamp nowMs)
+{
+    auto attempt = readAttempt(db, jobId, leaseId);
+    if (!attempt)
+        return false;
+    attempt->state = state;
+    attempt->updatedAtMs = nowMs;
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db,
+            "UPDATE attempt SET attempt_json=? WHERE job_id=? AND lease_id=?",
+            -1, &stmt, nullptr) != SQLITE_OK)
+        throwSqlite(db, "prepare attempt update");
+    const std::string json = attemptDispatchToJson(*attempt);
+    sqlite3_bind_text(stmt, 1, json.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, jobId.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 3, leaseId.c_str(), -1, SQLITE_TRANSIENT);
+    const bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
 } // namespace
 
 SqliteStateStore::SqliteStateStore(const std::string& path)
@@ -133,6 +178,31 @@ void SqliteStateStore::ensureSchema()
          "PRIMARY KEY(job_id, lease_id))");
     exec("CREATE TABLE IF NOT EXISTS pending_flow ("
          "flow_id TEXT PRIMARY KEY)");
+    exec("CREATE TABLE IF NOT EXISTS attempt ("
+         "job_id TEXT NOT NULL,"
+         "lease_id TEXT NOT NULL,"
+         "flow_id TEXT NOT NULL,"
+         "attempt_json TEXT NOT NULL,"
+         "PRIMARY KEY(job_id, lease_id))");
+    exec("CREATE INDEX IF NOT EXISTS idx_attempt_flow ON attempt(flow_id)");
+    exec("CREATE TABLE IF NOT EXISTS usage_record ("
+         "job_id TEXT NOT NULL,"
+         "lease_id TEXT NOT NULL,"
+         "usage_json TEXT NOT NULL,"
+         "PRIMARY KEY(job_id, lease_id))");
+    exec("CREATE TABLE IF NOT EXISTS usage_conflict ("
+         "seq INTEGER PRIMARY KEY AUTOINCREMENT,"
+         "flow_id TEXT NOT NULL,"
+         "conflict_json TEXT NOT NULL)");
+    exec("CREATE INDEX IF NOT EXISTS idx_usage_conflict_flow ON usage_conflict(flow_id)");
+    // source+event_id is unique within one metering source, independent of
+    // which attempt/flow tries to claim it.
+    exec("CREATE TABLE IF NOT EXISTS usage_event ("
+         "source TEXT NOT NULL,"
+         "event_id TEXT NOT NULL,"
+         "job_id TEXT NOT NULL,"
+         "lease_id TEXT NOT NULL,"
+         "PRIMARY KEY(source, event_id))");
     exec("CREATE TABLE IF NOT EXISTS job ("
          "job_id TEXT PRIMARY KEY,"
          "flow_id TEXT NOT NULL,"
@@ -195,6 +265,37 @@ void SqliteStateStore::ensureSchema()
         }
     } catch (const std::exception&) {
         // Best effort backfill; new writes always populate the columns.
+    }
+    try {
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db_,
+                "SELECT job_id, lease_id, usage_json FROM usage_record",
+                -1, &stmt, nullptr) == SQLITE_OK) {
+            std::vector<std::tuple<std::string, std::string, std::string>> rows;
+            while (sqlite3_step(stmt) == SQLITE_ROW)
+                rows.emplace_back(textColumn(stmt, 0), textColumn(stmt, 1),
+                                  textColumn(stmt, 2));
+            sqlite3_finalize(stmt);
+            for (const auto& row : rows) {
+                UsageData usage;
+                std::string error;
+                if (!parseUsageJson(std::get<2>(row), usage, error))
+                    continue;
+                sqlite3_stmt* insert = nullptr;
+                if (sqlite3_prepare_v2(db_,
+                        "INSERT OR IGNORE INTO usage_event(source, event_id, job_id, lease_id) "
+                        "VALUES(?, ?, ?, ?)",
+                        -1, &insert, nullptr) == SQLITE_OK) {
+                    sqlite3_bind_text(insert, 1, usage.source.c_str(), -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_text(insert, 2, usage.eventId.c_str(), -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_text(insert, 3, std::get<0>(row).c_str(), -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_text(insert, 4, std::get<1>(row).c_str(), -1, SQLITE_TRANSIENT);
+                    sqlite3_step(insert);
+                    sqlite3_finalize(insert);
+                }
+            }
+        }
+    } catch (const std::exception&) {
     }
 }
 
@@ -604,6 +705,36 @@ bool SqliteStateStore::tryMarkRunning(const std::string& jobId,
         job.updatedAtMs = nowMs;
         if (!writeJob(db_, job))
             throwSqlite(db_, "write running job");
+        {
+            AttemptDispatch dispatch;
+            dispatch.jobId = job.id;
+            dispatch.flowId = job.flowId;
+            dispatch.nodeId = job.nodeId;
+            dispatch.leaseId = leaseId;
+            dispatch.runnerId = runnerId;
+            dispatch.runtime = job.runtime;
+            dispatch.model = job.model;
+            dispatch.startedAtMs = nowMs;
+            dispatch.updatedAtMs = nowMs;
+            dispatch.state = "leased";
+            sqlite3_stmt* attemptStmt = nullptr;
+            if (sqlite3_prepare_v2(
+                    db_,
+                    "INSERT OR REPLACE INTO attempt(job_id, lease_id, flow_id, attempt_json) "
+                    "VALUES(?, ?, ?, ?)",
+                    -1, &attemptStmt, nullptr) != SQLITE_OK)
+                throwSqlite(db_, "prepare attempt insert");
+            const std::string attemptJson = attemptDispatchToJson(dispatch);
+            sqlite3_bind_text(attemptStmt, 1, job.id.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(attemptStmt, 2, leaseId.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(attemptStmt, 3, job.flowId.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(attemptStmt, 4, attemptJson.c_str(), -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(attemptStmt) != SQLITE_DONE) {
+                sqlite3_finalize(attemptStmt);
+                throwSqlite(db_, "insert attempt");
+            }
+            sqlite3_finalize(attemptStmt);
+        }
         if (!exec("COMMIT"))
             throwSqlite(db_, "commit mark running");
         return true;
@@ -737,6 +868,7 @@ bool SqliteStateStore::tryCompleteJob(const std::string& jobId,
             }
             sqlite3_finalize(pending);
         }
+        writeAttemptState(db_, jobId, leaseId, "completed", nowMs);
         if (!exec("COMMIT"))
             throwSqlite(db_, "commit complete");
         return true;
@@ -797,6 +929,7 @@ bool SqliteStateStore::tryReclaimExpired(const std::string& jobId,
             return false;
         }
         Job job = *stored;
+        const std::string expiredLease = job.leaseId;
         job.status = JobStatus::Queued;
         job.leaseOwner.clear();
         job.leaseId.clear();
@@ -806,6 +939,8 @@ bool SqliteStateStore::tryReclaimExpired(const std::string& jobId,
         job.updatedAtMs = nowMs;
         if (!writeJob(db_, job))
             throwSqlite(db_, "write reclaimed job");
+        if (!expiredLease.empty())
+            writeAttemptState(db_, jobId, expiredLease, "expired", nowMs);
         if (!exec("COMMIT"))
             throwSqlite(db_, "commit reclaim");
         return true;
@@ -995,6 +1130,291 @@ std::vector<RunnerInfo> SqliteStateStore::listRunners() const
     }
     sqlite3_finalize(stmt);
     return runners;
+}
+
+
+std::optional<AttemptDispatch> SqliteStateStore::findAttemptDispatch(
+    const std::string& jobId, const std::string& leaseId) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_)
+        throwSqlite(db_, "find attempt dispatch");
+    return readAttempt(db_, jobId, leaseId);
+}
+
+std::vector<AttemptDispatch> SqliteStateStore::listAttemptDispatches(
+    const std::string& flowId) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_)
+        throwSqlite(db_, "list attempt dispatches");
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_,
+            "SELECT attempt_json FROM attempt WHERE flow_id=?",
+            -1, &stmt, nullptr) != SQLITE_OK)
+        throwSqlite(db_, "prepare attempt list");
+    sqlite3_bind_text(stmt, 1, flowId.c_str(), -1, SQLITE_TRANSIENT);
+    std::vector<AttemptDispatch> result;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        AttemptDispatch dispatch;
+        if (attemptDispatchFromJson(textColumn(stmt, 0), dispatch))
+            result.push_back(std::move(dispatch));
+    }
+    sqlite3_finalize(stmt);
+    std::sort(result.begin(), result.end(),
+              [](const AttemptDispatch& left, const AttemptDispatch& right) {
+                  if (left.startedAtMs != right.startedAtMs)
+                      return left.startedAtMs < right.startedAtMs;
+                  if (left.jobId != right.jobId)
+                      return left.jobId < right.jobId;
+                  return left.leaseId < right.leaseId;
+              });
+    return result;
+}
+
+void SqliteStateStore::markAttemptState(const std::string& jobId,
+                                        const std::string& leaseId,
+                                        const std::string& state,
+                                        Timestamp nowMs)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_)
+        throwSqlite(db_, "mark attempt state");
+    writeAttemptState(db_, jobId, leaseId, state, nowMs);
+}
+
+UsageRecordOutcome SqliteStateStore::recordAttemptUsage(
+    const std::string& jobId,
+    const std::string& leaseId,
+    const std::string& runnerId,
+    const UsageData& input,
+    Timestamp nowMs,
+    UsageConflict* conflict,
+    std::string* error)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (error)
+        error->clear();
+    if (!db_)
+        throwSqlite(db_, "record attempt usage");
+    const auto attempt = readAttempt(db_, jobId, leaseId);
+    if (!attempt)
+        return UsageRecordOutcome::NotFound;
+    if (attempt->runnerId != runnerId)
+        return UsageRecordOutcome::WrongExecutor;
+    UsageData incoming = input;
+    if (incoming.model.empty())
+        incoming.model = attempt->model;
+    incoming.receivedAtMs = nowMs;
+    std::string validationError;
+    if (!validateUsageData(incoming, validationError)) {
+        if (error)
+            *error = validationError;
+        return UsageRecordOutcome::Invalid;
+    }
+
+    bool hasExisting = false;
+    bool usageRowExists = false;
+    UsageData existing;
+    {
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db_,
+                "SELECT usage_json FROM usage_record WHERE job_id=? AND lease_id=?",
+                -1, &stmt, nullptr) != SQLITE_OK)
+            throwSqlite(db_, "prepare usage read");
+        sqlite3_bind_text(stmt, 1, jobId.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 2, leaseId.c_str(), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            usageRowExists = true;
+            std::string ignored;
+            if (parseUsageJson(textColumn(stmt, 0), existing, ignored))
+                hasExisting = true;
+        }
+        sqlite3_finalize(stmt);
+    }
+    if (usageRowExists && !hasExisting) {
+        if (error)
+            *error = "existing usage record is unreadable; manual review required";
+        return UsageRecordOutcome::UnreadableExisting;
+    }
+    UsageConflict localConflict;
+    UsageRecordOutcome outcome = UsageRecordOutcome::Recorded;
+    bool eventConflict = false;
+    if (!hasExisting) {
+        sqlite3_stmt* ownerStmt = nullptr;
+        if (sqlite3_prepare_v2(db_,
+                "SELECT job_id, lease_id FROM usage_event WHERE source=? AND event_id=?",
+                -1, &ownerStmt, nullptr) != SQLITE_OK)
+            throwSqlite(db_, "prepare usage event owner");
+        sqlite3_bind_text(ownerStmt, 1, incoming.source.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(ownerStmt, 2, incoming.eventId.c_str(), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(ownerStmt) == SQLITE_ROW) {
+            const std::string ownerJob = textColumn(ownerStmt, 0);
+            const std::string ownerLease = textColumn(ownerStmt, 1);
+            if (ownerJob != jobId || ownerLease != leaseId) {
+                localConflict = makeEventAttributionConflict(
+                    *attempt, incoming, nowMs);
+                outcome = UsageRecordOutcome::Conflict;
+                eventConflict = true;
+            }
+        }
+        sqlite3_finalize(ownerStmt);
+    }
+    if (!eventConflict) {
+        outcome = compareUsageReport(
+            *attempt, existing, hasExisting, incoming, nowMs, localConflict);
+    }
+    if (conflict)
+        *conflict = localConflict;
+    if (outcome == UsageRecordOutcome::Recorded) {
+        if (!exec("BEGIN IMMEDIATE"))
+            throwSqlite(db_, "begin record usage");
+        try {
+            sqlite3_stmt* stmt = nullptr;
+            if (sqlite3_prepare_v2(db_,
+                    "INSERT OR REPLACE INTO usage_record(job_id, lease_id, usage_json) "
+                    "VALUES(?, ?, ?)",
+                    -1, &stmt, nullptr) != SQLITE_OK)
+                throwSqlite(db_, "prepare usage insert");
+            const std::string json = usageDataToJson(incoming);
+            sqlite3_bind_text(stmt, 1, jobId.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 2, leaseId.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 3, json.c_str(), -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(stmt) != SQLITE_DONE) {
+                sqlite3_finalize(stmt);
+                throwSqlite(db_, "insert usage");
+            }
+            sqlite3_finalize(stmt);
+            if (sqlite3_prepare_v2(db_,
+                    "INSERT OR IGNORE INTO usage_event(source, event_id, job_id, lease_id) "
+                    "VALUES(?, ?, ?, ?)",
+                    -1, &stmt, nullptr) != SQLITE_OK)
+                throwSqlite(db_, "prepare usage event insert");
+            sqlite3_bind_text(stmt, 1, incoming.source.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 2, incoming.eventId.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 3, jobId.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 4, leaseId.c_str(), -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(stmt) != SQLITE_DONE) {
+                sqlite3_finalize(stmt);
+                throwSqlite(db_, "insert usage event");
+            }
+            sqlite3_finalize(stmt);
+            if (!exec("COMMIT"))
+                throwSqlite(db_, "commit record usage");
+        } catch (...) {
+            exec("ROLLBACK");
+            throw;
+        }
+        return outcome;
+    }
+    if (outcome == UsageRecordOutcome::Conflict) {
+        bool duplicateConflict = false;
+        {
+            sqlite3_stmt* stmt = nullptr;
+            if (sqlite3_prepare_v2(db_,
+                    "SELECT conflict_json FROM usage_conflict WHERE flow_id=?",
+                    -1, &stmt, nullptr) != SQLITE_OK)
+                throwSqlite(db_, "prepare conflict scan");
+            sqlite3_bind_text(stmt, 1, attempt->flowId.c_str(), -1, SQLITE_TRANSIENT);
+            while (sqlite3_step(stmt) == SQLITE_ROW) {
+                UsageConflict stored;
+                if (!usageConflictFromJson(textColumn(stmt, 0), stored))
+                    continue;
+                if (stored.jobId == localConflict.jobId
+                    && stored.leaseId == localConflict.leaseId
+                    && stored.reason == localConflict.reason
+                    && stored.existingSource == localConflict.existingSource
+                    && stored.existingEventId == localConflict.existingEventId
+                    && stored.incomingSource == localConflict.incomingSource
+                    && stored.incomingEventId == localConflict.incomingEventId
+                    && stored.incomingFingerprint == localConflict.incomingFingerprint) {
+                    duplicateConflict = true;
+                    break;
+                }
+            }
+            sqlite3_finalize(stmt);
+        }
+        if (!duplicateConflict) {
+            if (!exec("BEGIN IMMEDIATE"))
+                throwSqlite(db_, "begin conflict insert");
+            try {
+                sqlite3_stmt* stmt = nullptr;
+                if (sqlite3_prepare_v2(db_,
+                        "INSERT INTO usage_conflict(flow_id, conflict_json) VALUES(?, ?)",
+                        -1, &stmt, nullptr) != SQLITE_OK)
+                    throwSqlite(db_, "prepare conflict insert");
+                const std::string json = usageConflictToJson(localConflict);
+                sqlite3_bind_text(stmt, 1, attempt->flowId.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(stmt, 2, json.c_str(), -1, SQLITE_TRANSIENT);
+                if (sqlite3_step(stmt) != SQLITE_DONE) {
+                    sqlite3_finalize(stmt);
+                    throwSqlite(db_, "insert conflict");
+                }
+                sqlite3_finalize(stmt);
+                if (!exec("COMMIT"))
+                    throwSqlite(db_, "commit conflict insert");
+            } catch (...) {
+                exec("ROLLBACK");
+                throw;
+            }
+        }
+    }
+    return outcome;
+}
+
+UsageReadStatus SqliteStateStore::readAttemptUsage(
+    const std::string& jobId,
+    const std::string& leaseId,
+    UsageData& out,
+    std::string* error) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (error)
+        error->clear();
+    if (!db_)
+        throwSqlite(db_, "find attempt usage");
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_,
+            "SELECT usage_json FROM usage_record WHERE job_id=? AND lease_id=?",
+            -1, &stmt, nullptr) != SQLITE_OK)
+        throwSqlite(db_, "prepare usage read");
+    sqlite3_bind_text(stmt, 1, jobId.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, leaseId.c_str(), -1, SQLITE_TRANSIENT);
+    UsageReadStatus status = UsageReadStatus::Missing;
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+        std::string parseError;
+        if (parseUsageJson(textColumn(stmt, 0), out, parseError)) {
+            status = UsageReadStatus::Recorded;
+        } else {
+            status = UsageReadStatus::Unreadable;
+            if (error)
+                *error = "existing usage record is unreadable; manual review required";
+        }
+    }
+    sqlite3_finalize(stmt);
+    return status;
+}
+
+std::vector<UsageConflict> SqliteStateStore::listUsageConflicts(
+    const std::string& flowId) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_)
+        throwSqlite(db_, "list usage conflicts");
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_,
+            "SELECT conflict_json FROM usage_conflict WHERE flow_id=? ORDER BY seq",
+            -1, &stmt, nullptr) != SQLITE_OK)
+        throwSqlite(db_, "prepare conflict list");
+    sqlite3_bind_text(stmt, 1, flowId.c_str(), -1, SQLITE_TRANSIENT);
+    std::vector<UsageConflict> result;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        UsageConflict conflict;
+        if (usageConflictFromJson(textColumn(stmt, 0), conflict))
+            result.push_back(std::move(conflict));
+    }
+    sqlite3_finalize(stmt);
+    return result;
 }
 
 } // namespace takt::agent

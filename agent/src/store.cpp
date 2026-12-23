@@ -236,6 +236,19 @@ bool InMemoryStore::tryMarkRunning(const std::string& jobId,
     job.leaseId = leaseId;
     job.leaseExpiresAtMs = nowMs + leaseMs;
     job.updatedAtMs = nowMs;
+    const std::string key = jobId + "\x1f" + leaseId;
+    AttemptDispatch dispatch;
+    dispatch.jobId = job.id;
+    dispatch.flowId = job.flowId;
+    dispatch.nodeId = job.nodeId;
+    dispatch.leaseId = leaseId;
+    dispatch.runnerId = runnerId;
+    dispatch.runtime = job.runtime;
+    dispatch.model = job.model;
+    dispatch.startedAtMs = nowMs;
+    dispatch.updatedAtMs = nowMs;
+    dispatch.state = "leased";
+    attempts_[key] = std::move(dispatch);
     return true;
 }
 
@@ -300,6 +313,13 @@ bool InMemoryStore::tryCompleteJob(const std::string& jobId,
     Job receiptJob = job;
     receiptJob.completionDigest = completionDigest;
     attemptReceipts_.emplace(jobId + "\x1f" + leaseId, receiptJob);
+    {
+        const auto attempt = attempts_.find(jobId + "\x1f" + leaseId);
+        if (attempt != attempts_.end()) {
+            attempt->second.state = "completed";
+            attempt->second.updatedAtMs = nowMs;
+        }
+    }
     if (!completionEvent.id.empty()) {
         Event storedEvent = completionEvent;
         storedEvent.seq = ++nextEventSeq_;
@@ -350,6 +370,7 @@ bool InMemoryStore::tryReclaimExpired(const std::string& jobId, Timestamp nowMs)
     if (nowMs < job.leaseExpiresAtMs)
         return false;
 
+    const std::string expiredLease = job.leaseId;
     job.status = JobStatus::Queued;
     job.leaseOwner.clear();
     job.leaseId.clear();
@@ -357,6 +378,13 @@ bool InMemoryStore::tryReclaimExpired(const std::string& jobId, Timestamp nowMs)
     job.leaseExpiresAtMs = 0;
     job.availableAtMs = nowMs;
     job.updatedAtMs = nowMs;
+    if (!expiredLease.empty()) {
+        const auto attempt = attempts_.find(jobId + "\x1f" + expiredLease);
+        if (attempt != attempts_.end()) {
+            attempt->second.state = "expired";
+            attempt->second.updatedAtMs = nowMs;
+        }
+    }
     return true;
 }
 
@@ -425,5 +453,182 @@ std::vector<RunnerInfo> InMemoryStore::listRunners() const
         result.push_back(entry.second);
     return result;
 }
+
+
+std::optional<AttemptDispatch> InMemoryStore::findAttemptDispatch(
+    const std::string& jobId, const std::string& leaseId) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = attempts_.find(jobId + "\x1f" + leaseId);
+    if (it == attempts_.end())
+        return std::nullopt;
+    return it->second;
+}
+
+std::vector<AttemptDispatch> InMemoryStore::listAttemptDispatches(
+    const std::string& flowId) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<AttemptDispatch> result;
+    for (const auto& entry : attempts_) {
+        if (entry.second.flowId == flowId)
+            result.push_back(entry.second);
+    }
+    std::sort(result.begin(), result.end(),
+              [](const AttemptDispatch& left, const AttemptDispatch& right) {
+                  if (left.startedAtMs != right.startedAtMs)
+                      return left.startedAtMs < right.startedAtMs;
+                  if (left.jobId != right.jobId)
+                      return left.jobId < right.jobId;
+                  return left.leaseId < right.leaseId;
+              });
+    return result;
+}
+
+void InMemoryStore::markAttemptState(const std::string& jobId,
+                                     const std::string& leaseId,
+                                     const std::string& state,
+                                     Timestamp nowMs)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = attempts_.find(jobId + "\x1f" + leaseId);
+    if (it == attempts_.end())
+        return;
+    it->second.state = state;
+    it->second.updatedAtMs = nowMs;
+}
+
+UsageRecordOutcome InMemoryStore::recordAttemptUsage(
+    const std::string& jobId,
+    const std::string& leaseId,
+    const std::string& runnerId,
+    const UsageData& input,
+    Timestamp nowMs,
+    UsageConflict* conflict,
+    std::string* error)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (error)
+        error->clear();
+    const std::string key = jobId + "\x1f" + leaseId;
+    const auto attempt = attempts_.find(key);
+    if (attempt == attempts_.end())
+        return UsageRecordOutcome::NotFound;
+    if (attempt->second.runnerId != runnerId)
+        return UsageRecordOutcome::WrongExecutor;
+    UsageData incoming = input;
+    if (incoming.model.empty())
+        incoming.model = attempt->second.model;
+    incoming.receivedAtMs = nowMs;
+    std::string validationError;
+    if (!validateUsageData(incoming, validationError)) {
+        if (error)
+            *error = validationError;
+        return UsageRecordOutcome::Invalid;
+    }
+    const auto existing = attemptUsage_.find(key);
+    if (existing != attemptUsage_.end()) {
+        std::string existingError;
+        if (!validateUsageData(existing->second, existingError)) {
+            if (error)
+                *error = "existing usage record is unreadable; manual review required";
+            return UsageRecordOutcome::UnreadableExisting;
+        }
+    }
+    UsageConflict localConflict;
+    const std::string eventKey = incoming.source + "\x1f" + incoming.eventId;
+    if (existing == attemptUsage_.end()) {
+        const auto owner = usageEvents_.find(eventKey);
+        if (owner != usageEvents_.end() && owner->second != key) {
+            localConflict = makeEventAttributionConflict(
+                attempt->second, incoming, nowMs);
+            if (conflict)
+                *conflict = localConflict;
+            bool duplicateConflict = false;
+            for (const UsageConflict& stored : usageConflicts_) {
+                if (stored.flowId == localConflict.flowId
+                    && stored.jobId == localConflict.jobId
+                    && stored.leaseId == localConflict.leaseId
+                    && stored.reason == localConflict.reason
+                    && stored.existingSource == localConflict.existingSource
+                    && stored.existingEventId == localConflict.existingEventId
+                    && stored.incomingSource == localConflict.incomingSource
+                    && stored.incomingEventId == localConflict.incomingEventId
+                    && stored.incomingFingerprint == localConflict.incomingFingerprint) {
+                    duplicateConflict = true;
+                    break;
+                }
+            }
+            if (!duplicateConflict)
+                usageConflicts_.push_back(localConflict);
+            return UsageRecordOutcome::Conflict;
+        }
+    }
+    const UsageRecordOutcome outcome = compareUsageReport(
+        attempt->second, existing == attemptUsage_.end() ? UsageData{} : existing->second,
+        existing != attemptUsage_.end(), incoming, nowMs, localConflict);
+    if (conflict)
+        *conflict = localConflict;
+    if (outcome == UsageRecordOutcome::Recorded) {
+        attemptUsage_[key] = incoming;
+        usageEvents_[eventKey] = key;
+        return outcome;
+    }
+    if (outcome == UsageRecordOutcome::Conflict) {
+        bool duplicateConflict = false;
+        for (const UsageConflict& stored : usageConflicts_) {
+            if (stored.flowId == localConflict.flowId
+                && stored.jobId == localConflict.jobId
+                && stored.leaseId == localConflict.leaseId
+                && stored.reason == localConflict.reason
+                && stored.existingSource == localConflict.existingSource
+                && stored.existingEventId == localConflict.existingEventId
+                && stored.incomingSource == localConflict.incomingSource
+                && stored.incomingEventId == localConflict.incomingEventId
+                && stored.incomingFingerprint == localConflict.incomingFingerprint) {
+                duplicateConflict = true;
+                break;
+            }
+        }
+        if (!duplicateConflict)
+            usageConflicts_.push_back(localConflict);
+    }
+    return outcome;
+}
+
+UsageReadStatus InMemoryStore::readAttemptUsage(
+    const std::string& jobId,
+    const std::string& leaseId,
+    UsageData& out,
+    std::string* error) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (error)
+        error->clear();
+    const auto it = attemptUsage_.find(jobId + "\x1f" + leaseId);
+    if (it == attemptUsage_.end())
+        return UsageReadStatus::Missing;
+    std::string validationError;
+    if (!validateUsageData(it->second, validationError)) {
+        if (error)
+            *error = "existing usage record is unreadable; manual review required";
+        return UsageReadStatus::Unreadable;
+    }
+    out = it->second;
+    return UsageReadStatus::Recorded;
+}
+
+std::vector<UsageConflict> InMemoryStore::listUsageConflicts(
+    const std::string& flowId) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<UsageConflict> result;
+    for (const UsageConflict& conflict : usageConflicts_) {
+        if (conflict.flowId == flowId)
+            result.push_back(conflict);
+    }
+    return result;
+}
+
 
 } // namespace takt::agent

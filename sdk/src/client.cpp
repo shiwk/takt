@@ -252,6 +252,183 @@ namespace takt
         return get("/v1/artifacts/" + key);
     }
 
+    HttpResult Client::reportUsage(const std::string &jobId,
+                                   const std::string &leaseId,
+                                   const std::string &runnerId,
+                                   const UsageInput &usage)
+    {
+        auto hasControl = [](const std::string &value) {
+            for (unsigned char c : value) {
+                if (c < 0x20 || c == 0x7f)
+                    return true;
+            }
+            return false;
+        };
+        bool invalidText = hasControl(usage.source) || hasControl(usage.eventId)
+            || hasControl(usage.unit) || hasControl(usage.measure)
+            || hasControl(usage.model) || hasControl(usage.currency);
+        for (const auto &entry : usage.details)
+            invalidText = invalidText || hasControl(entry.first);
+        if (invalidText) {
+            HttpResult invalid;
+            invalid.status = 400;
+            invalid.error = "usage identifiers and detail keys must not contain control characters";
+            return invalid;
+        }
+        rapidjson::Document document;
+        document.SetObject();
+        auto &allocator = document.GetAllocator();
+        addString(document, "runner_id", runnerId, allocator);
+        addString(document, "lease_id", leaseId, allocator);
+        rapidjson::Value usageJson(rapidjson::kObjectType);
+        addString(usageJson, "source", usage.source, allocator);
+        addString(usageJson, "event_id", usage.eventId, allocator);
+        addString(usageJson, "model", usage.model, allocator);
+        addString(usageJson, "unit", usage.unit, allocator);
+        addString(usageJson, "measure", usage.measure, allocator);
+        if (usage.hasTotal) {
+            rapidjson::Value totalName("total", allocator);
+            usageJson.AddMember(totalName, usage.total, allocator);
+        }
+        rapidjson::Value details(rapidjson::kObjectType);
+        for (const auto &entry : usage.details) {
+            rapidjson::Value name(
+                entry.first.c_str(),
+                static_cast<rapidjson::SizeType>(entry.first.size()), allocator);
+            details.AddMember(name, entry.second, allocator);
+        }
+        rapidjson::Value detailsName("details", allocator);
+        usageJson.AddMember(detailsName, details, allocator);
+        rapidjson::Value occurredName("occurred_at_ms", allocator);
+        usageJson.AddMember(occurredName, usage.occurredAtMs, allocator);
+        if (!usage.currency.empty())
+            addString(usageJson, "currency", usage.currency, allocator);
+        rapidjson::Value usageName("usage", allocator);
+        document.AddMember(usageName, usageJson, allocator);
+        rapidjson::StringBuffer buffer;
+        rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+        document.Accept(writer);
+        return post("/v1/jobs/" + jobId + "/usage",
+                    std::string(buffer.GetString(), buffer.GetSize()));
+    }
+
+    FlowUsageResult Client::flowUsage(const std::string &flowId)
+    {
+        FlowUsageResult result;
+        if (flowId.empty()) {
+            result.error = "flow id is required";
+            return result;
+        }
+        const HttpResult response = get("/v1/flows/" + flowId + "/usage");
+        result.status = response.status;
+        result.body = response.body;
+        if (!response.ok) {
+            result.error = response.error.empty()
+                ? "usage query failed: HTTP " + std::to_string(response.status)
+                : response.error;
+            return result;
+        }
+        rapidjson::Document document;
+        if (!parseJson(response.body, document)) {
+            result.error = "invalid usage response";
+            return result;
+        }
+        const auto summaryIt = document.FindMember("summary");
+        if (summaryIt == document.MemberEnd() || !summaryIt->value.IsObject()) {
+            result.error = "usage response has no summary";
+            return result;
+        }
+        const auto &summary = summaryIt->value;
+        auto intField = [&summary](const char *key) -> int {
+            const auto it = summary.FindMember(key);
+            return it != summary.MemberEnd() && it->value.IsInt()
+                ? it->value.GetInt() : 0;
+        };
+        auto boolField = [&summary](const char *key, bool fallback) -> bool {
+            const auto it = summary.FindMember(key);
+            return it != summary.MemberEnd() && it->value.IsBool()
+                ? it->value.GetBool() : fallback;
+        };
+        result.attemptCount = intField("attempt_count");
+        result.reportedAttempts = intField("reported_attempts");
+        result.missingAttempts = intField("missing_attempts");
+        result.unreadableAttempts = intField("unreadable_attempts");
+        result.unknownMeasureAttempts = intField("unknown_measure_attempts");
+        result.measuredAttempts = intField("measured_attempts");
+        result.estimatedAttempts = intField("estimated_attempts");
+        result.partialAttempts = intField("partial_attempts");
+        result.conflictCount = intField("conflict_count");
+        result.complete = boolField("complete", false);
+        result.needsReview = boolField("needs_review", false);
+        result.denominatorComplete = boolField("denominator_complete", false);
+        result.historicalUnrecordedAttempts =
+            intField("historical_unrecorded_attempts");
+        result.comparable = boolField("comparable", true);
+        result.statusLabel = stringMember(summary, "status");
+        result.usageStatus = stringMember(summary, "usage_status");
+        result.currency = stringMember(summary, "currency");
+        const auto known = summary.FindMember("known_total");
+        if (known != summary.MemberEnd() && known->value.IsInt64()) {
+            result.hasKnownTotal = true;
+            result.knownTotal = known->value.GetInt64();
+        }
+        const auto totals = summary.FindMember("totals");
+        if (totals != summary.MemberEnd() && totals->value.IsArray()) {
+            for (const auto &entry : totals->value.GetArray()) {
+                if (!entry.IsObject())
+                    continue;
+                UsageGroup group;
+                group.model = stringMember(entry, "model");
+                group.unit = stringMember(entry, "unit");
+                group.measure = stringMember(entry, "measure");
+                group.currency = stringMember(entry, "currency");
+                const auto total = entry.FindMember("total");
+                if (total != entry.MemberEnd() && total->value.IsInt64())
+                    group.total = total->value.GetInt64();
+                const auto attempts = entry.FindMember("attempts");
+                if (attempts != entry.MemberEnd() && attempts->value.IsInt())
+                    group.attempts = attempts->value.GetInt();
+                result.totals.push_back(std::move(group));
+            }
+        }
+        const auto attempts = document.FindMember("attempts");
+        if (attempts != document.MemberEnd() && attempts->value.IsArray()) {
+            for (const auto &entry : attempts->value.GetArray()) {
+                if (!entry.IsObject())
+                    continue;
+                UsageAttemptInfo info;
+                info.jobId = stringMember(entry, "job_id");
+                info.leaseId = stringMember(entry, "lease_id");
+                info.nodeId = stringMember(entry, "node_id");
+                info.runnerId = stringMember(entry, "runner_id");
+                info.runtime = stringMember(entry, "runtime");
+                info.model = stringMember(entry, "model");
+                info.state = stringMember(entry, "state");
+                info.decision = stringMember(entry, "decision");
+                const auto usage = entry.FindMember("usage");
+                if (usage != entry.MemberEnd() && usage->value.IsObject()) {
+                    info.usageStatus = stringMember(usage->value, "status");
+                    info.source = stringMember(usage->value, "source");
+                    info.eventId = stringMember(usage->value, "event_id");
+                    info.unit = stringMember(usage->value, "unit");
+                    info.measure = stringMember(usage->value, "measure");
+                    const auto total = usage->value.FindMember("total");
+                    if (total != usage->value.MemberEnd()
+                        && total->value.IsInt64()) {
+                        info.hasTotal = true;
+                        info.total = total->value.GetInt64();
+                    }
+                }
+                const auto conflicts = entry.FindMember("conflicts");
+                if (conflicts != entry.MemberEnd() && conflicts->value.IsArray())
+                    info.conflictCount = static_cast<int>(conflicts->value.Size());
+                result.attempts.push_back(std::move(info));
+            }
+        }
+        result.ok = true;
+        return result;
+    }
+
     std::string Client::buildFlow(const std::string &flowName,
                                   const std::string &promptRef,
                                   const takt::sdk::ClientConfig &config,

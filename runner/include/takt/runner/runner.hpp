@@ -10,6 +10,7 @@
 
 #include "takt/agent/job.hpp"
 #include "takt/agent/task_envelope.hpp"
+#include "takt/agent/usage.hpp"
 #include "takt/http/http.hpp"
 
 namespace takt::runner {
@@ -48,6 +49,8 @@ struct RuntimeResult {
     // Named outputs, when the adapter produced one artifact per output.
     std::map<std::string, Output> outputs;
     std::string error;
+    // Trusted metering, independent from the business result and completion.
+    agent::UsageData usage;
     // True when the runtime could not confirm release of external resources.
     bool cleanupPending = false;
 };
@@ -124,6 +127,10 @@ public:
         // Managed cleanup backend for resources created per attempt.
         // Empty disables persistent cleanup markers.
         std::string cleanupBackend = "";
+        // When false, trusted runtime usage is not reported to the controller.
+        // Attempt dispatch records still exist, so the denominator remains
+        // explainable with missing usage.
+        bool reportUsage = true;
     };
 
     Runner(Config config, std::shared_ptr<Runtime> runtime);

@@ -92,7 +92,8 @@ void printUsage()
         << "  --capsule-network <name>    docker network (default none)\n"
         << "  --capsule-memory <size>     docker memory limit (default 512m)\n"
         << "  --capsule-cpus <n>          docker CPU limit (default 0.5)\n"
-        << "  --capsule-user <uid:gid>    container user\n";
+        << "  --capsule-user <uid:gid>    container user\n"
+        << "  --no-usage-reporting       do not report trusted runtime usage\n";
 }
 
 #ifdef TAKT_HAS_CAPSULE
@@ -213,6 +214,8 @@ int main(int argc, char** argv)
                 capsuleCpus = next("--capsule-cpus");
             } else if (argument == "--capsule-user") {
                 capsuleUser = next("--capsule-user");
+            } else if (argument == "--no-usage-reporting") {
+                config.reportUsage = false;
             } else if (argument == "--help" || argument == "-h") {
                 printUsage();
                 return 0;

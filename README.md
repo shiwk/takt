@@ -28,11 +28,14 @@ The current implementation is a working, hermetic prototype:
   (`-DTAKT_WITH_CAPSULE=ON -DTAKT_CAPSULE_DIR=/path/to/capsule`).
 - A standalone C++ client SDK under `sdk/` for submitting flows, waiting for
   results and transferring artifacts.
-- 125 hermetic tests by default; 140 with SQLite, 164 with Capsule, and 179 with
+- Trusted usage accounting separated from completion receipts: per-attempt
+  dispatch and usage records in memory and SQLite, late/duplicate/conflict
+  handling, flow usage summaries and detail through the public SDK.
+- 137 hermetic tests by default; 159 with SQLite, 182 with Capsule, and 208 with
   both, covering contracts, scheduling, named flow inputs/outputs, async HTTP,
   runner concurrency, registration/lease recovery, wall-clock termination,
-  two-runner failover, store recovery, task envelopes and the Capsule bridge.
-  Three additional Docker sandbox tests run against a real daemon when
+  two-runner failover, store recovery, task envelopes, the Capsule bridge and
+  usage accounting. Four additional Docker tests run against a real daemon when
   `TAKT_TEST_DOCKER=1`; otherwise they skip.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the architecture, contracts,
@@ -137,6 +140,27 @@ bind mounts. The runner materializes `artifact://` prompts under
 `--capsule-prompt-dir` (default `/takt-input`), so the container worker can
 read the task input. Additional options: `--capsule-mount`,
 `--capsule-network`, `--capsule-memory`, `--capsule-cpus`, `--capsule-user`.
+
+## Usage accounting
+
+Attempts are recorded when a lease is issued, independently of completion.
+Trusted runtime usage is reported separately to `POST /v1/jobs/{jobId}/usage`
+and queried with `GET /v1/flows/{flowId}/usage` (public SDK:
+`Client::reportUsage` and `Client::flowUsage`). Unknown usage is explicit;
+late reports for completed attempts are accepted; exact duplicates are
+deduplicated and conflicting reports are preserved and flagged without
+changing the adopted business result. Disable runner reporting with
+`takt_runner_app --no-usage-reporting` or `Runner::Config::reportUsage=false`;
+the attempt denominator remains and usage is reported unavailable.
+
+The offline E01/E02 accounting drill uses the public SDK, controller, runner
+and Capsule adapter:
+
+```bash
+/tmp/takt-build/takt_usage_demo --scenario e01
+/tmp/takt-build/takt_usage_demo --scenario e02
+/tmp/takt-build/takt_usage_bench --attempts 300 --pairs 3
+```
 
 ## Running the demo
 

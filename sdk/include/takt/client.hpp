@@ -83,6 +83,77 @@ struct FlowResult {
     bool rejected = false;
 };
 
+// Trusted per-attempt usage input for the public SDK. Field names mirror the
+// controller usage schema; absent total is valid only for measure=unknown.
+struct UsageInput {
+    std::string source;
+    std::string eventId;
+    std::string model;
+    std::string unit;
+    std::string measure;
+    bool hasTotal = false;
+    std::int64_t total = 0;
+    std::map<std::string, std::int64_t> details;
+    std::int64_t occurredAtMs = 0;
+    std::string currency;
+};
+
+struct UsageGroup {
+    std::string model;
+    std::string unit;
+    std::string measure;
+    std::string currency;
+    std::int64_t total = 0;
+    int attempts = 0;
+};
+
+struct UsageAttemptInfo {
+    std::string jobId;
+    std::string leaseId;
+    std::string nodeId;
+    std::string runnerId;
+    std::string runtime;
+    std::string model;
+    std::string state;
+    std::string decision;
+    std::string usageStatus;
+    std::string source;
+    std::string eventId;
+    std::string unit;
+    std::string measure;
+    bool hasTotal = false;
+    std::int64_t total = 0;
+    int conflictCount = 0;
+};
+
+struct FlowUsageResult {
+    bool ok = false;
+    int status = 0;
+    std::string error;
+    std::string body;
+    int attemptCount = 0;
+    int reportedAttempts = 0;
+    int missingAttempts = 0;
+    int unreadableAttempts = 0;
+    int unknownMeasureAttempts = 0;
+    int measuredAttempts = 0;
+    int estimatedAttempts = 0;
+    int partialAttempts = 0;
+    int conflictCount = 0;
+    bool complete = false;
+    bool needsReview = false;
+    bool denominatorComplete = false;
+    int historicalUnrecordedAttempts = 0;
+    bool comparable = true;
+    bool hasKnownTotal = false;
+    std::int64_t knownTotal = 0;
+    std::string statusLabel;
+    std::string usageStatus;
+    std::string currency;
+    std::vector<UsageGroup> totals;
+    std::vector<UsageAttemptInfo> attempts;
+};
+
 // Blocking Takt control-plane client intended for worker threads, CLI tools
 // and tests. It must not be called from an event-loop thread.
 class Client {
@@ -94,6 +165,14 @@ public:
     HttpResult post(const std::string& path, const std::string& body);
     HttpResult putArtifact(const std::string& key, const std::string& body);
     HttpResult getArtifact(const std::string& key);
+    // Reports one trusted final usage total for an attempt. Late reports for
+    // already completed attempts are accepted separately from receipts.
+    HttpResult reportUsage(const std::string& jobId,
+                           const std::string& leaseId,
+                           const std::string& runnerId,
+                           const UsageInput& usage);
+    // Returns the flow usage summary and per-attempt detail.
+    FlowUsageResult flowUsage(const std::string& flowId);
 
     FlowResult submit(const std::string& flowName,
                       const std::string& promptRef,

@@ -788,6 +788,9 @@ void Scheduler::reconcileLocked()
             for (const Job& stored : jobs) {
                 if (isTerminal(stored.status))
                     continue;
+                if (!stored.leaseId.empty())
+                    store_->markAttemptState(stored.id, stored.leaseId,
+                                             "canceled", clock_->nowMs());
                 Job canceled = stored;
                 canceled.status = JobStatus::Canceled;
                 canceled.error = "incomplete flow";
@@ -877,6 +880,9 @@ bool Scheduler::cancelFlow(const std::string& flowId)
     for (const Job& existing : store_->listJobs(flowId)) {
         if (isTerminal(existing.status))
             continue;
+        if (!existing.leaseId.empty())
+            store_->markAttemptState(existing.id, existing.leaseId,
+                                     "canceled", now);
         Job job = existing;
         job.status = JobStatus::Canceled;
         job.error = "flow canceled";

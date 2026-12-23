@@ -30,7 +30,8 @@ add_library(takt_agent
     agent/src/store.cpp
     agent/src/json.cpp
     agent/src/scheduler.cpp
-    agent/src/task_envelope.cpp)
+    agent/src/task_envelope.cpp
+    agent/src/usage.cpp)
 target_include_directories(takt_agent PUBLIC agent/include)
 target_link_libraries(takt_agent PUBLIC takt_rapidjson Threads::Threads)
 target_compile_options(takt_agent PRIVATE -Wall -Wextra -Wpedantic)
@@ -107,6 +108,19 @@ target_link_libraries(takt_runner_app PRIVATE takt_runner)
 add_executable(takt_job_worker runner/src/job_worker_main.cpp)
 target_link_libraries(takt_job_worker PRIVATE takt_runner)
 
+if(TAKT_ENABLE_SQLITE AND TAKT_WITH_CAPSULE)
+    add_library(takt_usage_scenarios tools/usage_scenarios.cpp)
+    target_include_directories(takt_usage_scenarios PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools)
+    target_link_libraries(takt_usage_scenarios PUBLIC
+        takt_agent takt_client takt_http takt_runner takt_controller_lib
+        takt_store_sqlite capsule)
+    target_compile_options(takt_usage_scenarios PRIVATE -Wall -Wextra -Wpedantic)
+    add_executable(takt_usage_demo tools/usage_demo.cpp)
+    target_link_libraries(takt_usage_demo PRIVATE takt_usage_scenarios)
+    target_compile_options(takt_usage_demo PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
 if(TAKT_BUILD_TESTS)
     enable_testing()
     set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
@@ -122,7 +136,8 @@ if(TAKT_BUILD_TESTS)
         test/integration/test_two_runners.cpp
         test/integration/test_runner_slots.cpp
         test/integration/test_runner_resilience.cpp
-        test/integration/test_sdk_dag.cpp)
+        test/integration/test_sdk_dag.cpp
+        test/integration/test_usage.cpp)
     if(TAKT_WITH_CAPSULE)
         list(APPEND TAKT_TEST_SOURCES test/integration/test_artifacts.cpp)
         list(APPEND TAKT_TEST_SOURCES test/integration/test_docker_sandbox.cpp)
@@ -135,6 +150,9 @@ if(TAKT_BUILD_TESTS)
     endif()
     if(TAKT_WITH_CAPSULE)
         list(APPEND TAKT_TEST_SOURCES test/unit/test_capsule_runtime.cpp)
+    endif()
+    if(TAKT_ENABLE_SQLITE AND TAKT_WITH_CAPSULE)
+        list(APPEND TAKT_TEST_SOURCES test/integration/test_usage_scenarios.cpp)
     endif()
 
     add_executable(takt_tests ${TAKT_TEST_SOURCES})
@@ -149,6 +167,9 @@ if(TAKT_BUILD_TESTS)
         target_link_libraries(takt_tests PRIVATE capsule)
         target_compile_definitions(takt_tests PRIVATE TAKT_HAS_CAPSULE=1)
     endif()
+    if(TAKT_ENABLE_SQLITE AND TAKT_WITH_CAPSULE)
+        target_link_libraries(takt_tests PRIVATE takt_usage_scenarios)
+    endif()
     target_compile_options(takt_tests PRIVATE -Wall -Wextra -Wpedantic)
     add_dependencies(takt_tests takt_job_worker)
     target_compile_definitions(takt_tests PRIVATE
@@ -160,5 +181,7 @@ if(TAKT_BUILD_TESTS)
         target_link_libraries(takt_tick_bench PRIVATE takt_agent takt_store_sqlite)
         add_executable(takt_mixed_bench test/bench/mixed_bench.cpp)
         target_link_libraries(takt_mixed_bench PRIVATE takt_agent takt_store_sqlite Threads::Threads)
+        add_executable(takt_usage_bench test/bench/usage_bench.cpp)
+        target_link_libraries(takt_usage_bench PRIVATE takt_agent takt_store_sqlite Threads::Threads)
     endif()
 endif()

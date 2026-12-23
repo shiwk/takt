@@ -127,6 +127,26 @@ bool validateStrictOutputs(const std::string& raw,
     return true;
 }
 
+
+agent::UsageData mapCapsuleUsage(const capsule::sdk::Usage& usage)
+{
+    agent::UsageData out;
+    if (!usage.present)
+        return out;
+    out.present = true;
+    out.source = usage.source;
+    out.eventId = usage.event_id;
+    out.model = usage.model;
+    out.unit = usage.unit;
+    out.measure = usage.measure;
+    out.hasTotal = usage.has_total;
+    out.total = usage.total;
+    out.details = usage.details;
+    out.occurredAtMs = usage.occurred_at_ms;
+    out.currency = usage.currency;
+    return out;
+}
+
 } // namespace
 
 CapsuleRuntime::CapsuleRuntime(
@@ -194,17 +214,24 @@ RuntimeResult CapsuleRuntime::run(const agent::TaskEnvelope& envelope,
         return {false, {}, "capsule runtime failed"};
     }
 
+    const agent::UsageData mappedUsage = mapCapsuleUsage(result.usage);
+    auto failure = [&mappedUsage](std::string message) {
+        RuntimeResult failed{false, {}, std::move(message)};
+        failed.usage = mappedUsage;
+        return failed;
+    };
     if (result.cleanup_pending) {
         RuntimeResult pending{false, {},
             result.error.empty() ? "cleanup_pending" : result.error};
         pending.cleanupPending = true;
+        pending.usage = mappedUsage;
         return pending;
     }
     if (aborted && aborted())
-        return {false, {}, "aborted"};
+        return failure("aborted");
     if (!result.ok)
-        return {false, {},
-                result.error.empty() ? "capsule runtime failed" : result.error};
+        return failure(result.error.empty() ? "capsule runtime failed"
+                                            : result.error);
 
     int transferTimeoutMs = 0;
     const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -219,7 +246,7 @@ RuntimeResult CapsuleRuntime::run(const agent::TaskEnvelope& envelope,
     if (effectiveDeadline > 0) {
         const std::int64_t remaining = effectiveDeadline - nowMs;
         if (remaining <= 0)
-            return {false, {}, "deadline exceeded before artifact upload"};
+            return failure("deadline exceeded before artifact upload");
         transferTimeoutMs = static_cast<int>(
             std::min<std::int64_t>(remaining, 60'000));
     }
@@ -236,30 +263,31 @@ RuntimeResult CapsuleRuntime::run(const agent::TaskEnvelope& envelope,
     if (!envelope.outputs.empty()) {
         std::string nameError;
         if (!agent::validateOutputNames(envelope.outputs, nameError))
-            return {false, {}, "output contract: " + nameError};
+            return failure("output contract: " + nameError);
     }
     // Strict named-output mode is negotiated explicitly (or forced for a
     // multi-output node). Legacy single declarations keep the whole-body
     // result.json contract even when the body contains a same-named field.
     if (!envelope.outputs.empty() && envelope.strictNamedOutputs && !artifacts_)
-        return {false, {},
-                "output contract: artifact store is required for named outputs"};
+        return failure(
+            "output contract: artifact store is required for named outputs");
     if (!envelope.outputs.empty() && envelope.strictNamedOutputs && artifacts_) {
         std::string contractError;
         if (!validateStrictOutputs(result.output_json, envelope.outputs,
                                    contractError))
-            return {false, {}, contractError};
+            return failure(contractError);
         rapidjson::Document document;
         document.Parse(result.output_json.c_str());
         if (document.HasParseError() || !document.IsObject())
-            return {false, {}, "output contract: result must be a JSON object"};
+            return failure("output contract: result must be a JSON object");
         RuntimeResult named;
         named.success = true;
+        named.usage = mappedUsage;
         for (const std::string& name : envelope.outputs) {
             const auto member = document.FindMember(name.c_str());
             if (member == document.MemberEnd())
-                return {false, {},
-                        "output contract: missing output '" + name + "'"};
+                return failure(
+                    "output contract: missing output '" + name + "'");
             rapidjson::StringBuffer buffer;
             rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
             member->value.Accept(writer);
@@ -270,7 +298,7 @@ RuntimeResult CapsuleRuntime::run(const agent::TaskEnvelope& envelope,
             artifact.metadata_json = "{}";
             artifact.data.assign(buffer.GetString(), buffer.GetSize());
             if (!artifacts_->put(artifact, transferTimeoutMs))
-                return {false, {}, "cannot store capsule output artifact"};
+                return failure("cannot store capsule output artifact");
             RuntimeResult::Output output;
             output.uri = "artifact://" + artifact.key;
             output.sha256 = http::sha256Hex(artifact.data);
@@ -299,15 +327,19 @@ RuntimeResult CapsuleRuntime::run(const agent::TaskEnvelope& envelope,
         artifact.data = result.output_json.empty() ? "{}" : result.output_json;
 
         if (!artifacts_->put(artifact, transferTimeoutMs))
-            return {false, {}, "cannot store capsule result artifact"};
-        return {true, "artifact://" + key,
+            return failure("cannot store capsule result artifact");
+        RuntimeResult stored{true, "artifact://" + key,
                 http::sha256Hex(artifact.data),
                 static_cast<std::int64_t>(artifact.data.size()), {}};
+        stored.usage = mappedUsage;
+        return stored;
     }
 
     // Without an artifact store the result URI is still stable and useful to
     // the controller's event log, even if the payload is not persisted.
-    return {true, "capsule://" + key, {}};
+    RuntimeResult resultOnly{true, "capsule://" + key, {}};
+    resultOnly.usage = mappedUsage;
+    return resultOnly;
 }
 
 } // namespace takt::runner

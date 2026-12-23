@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <mutex>
@@ -54,9 +55,13 @@ int main(int argc, char** argv)
 {
     const int seconds = argc > 1 ? std::atoi(argv[1]) : 1800;
     const std::string output = argc > 2 ? argv[2] : "/tmp/takt_mixed_bench.json";
-    const std::string path = "/tmp/takt_mixed_bench_"
-        + std::to_string(static_cast<long long>(getpid())) + ".sqlite";
-    std::remove(path.c_str());
+    (void)output;
+    char templ[] = "/tmp/takt_mixed_bench_XXXXXX";
+    char* createdDir = ::mkdtemp(templ);
+    if (!createdDir)
+        return 2;
+    const std::string runDir = createdDir;
+    const std::string path = runDir + "/state.sqlite";
 
     auto clock = std::make_shared<SystemClock>();
     auto store = std::make_shared<SqliteStateStore>(path);
@@ -260,6 +265,7 @@ int main(int argc, char** argv)
         << ", \"tick_avg_ms\": " << averageMs(waits.tickTotalNs, waits.tickCalls)
         << ", \"tick_max_ms\": " << waits.tickMaxNs / 1e6 << "}\n"
         << "}\n";
-    std::remove(path.c_str());
+    std::error_code ignored;
+    std::filesystem::remove_all(runDir, ignored);
     return 0;
 }

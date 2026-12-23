@@ -88,6 +88,29 @@ public:
     void upsertRunner(const RunnerInfo& runner) override;
     std::vector<RunnerInfo> listRunners() const override;
 
+    std::optional<AttemptDispatch> findAttemptDispatch(
+        const std::string& jobId, const std::string& leaseId) const override;
+    std::vector<AttemptDispatch> listAttemptDispatches(
+        const std::string& flowId) const override;
+    void markAttemptState(const std::string& jobId,
+                          const std::string& leaseId,
+                          const std::string& state,
+                          Timestamp nowMs) override;
+    UsageRecordOutcome recordAttemptUsage(
+        const std::string& jobId,
+        const std::string& leaseId,
+        const std::string& runnerId,
+        const UsageData& usage,
+        Timestamp nowMs,
+        UsageConflict* conflict = nullptr,
+        std::string* error = nullptr) override;
+    UsageReadStatus readAttemptUsage(const std::string& jobId,
+                                     const std::string& leaseId,
+                                     UsageData& out,
+                                     std::string* error = nullptr) const override;
+    std::vector<UsageConflict> listUsageConflicts(
+        const std::string& flowId) const override;
+
 private:
     bool exec(const std::string& sql);
     void ensureSchema();

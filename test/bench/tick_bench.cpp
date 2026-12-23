@@ -2,6 +2,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -17,9 +18,12 @@ int main(int argc, char** argv)
     if (argc < 2)
         return 2;
     const int count = std::atoi(argv[1]);
-    const std::string path = "/tmp/takt_tick_bench_"
-        + std::to_string(static_cast<long long>(getpid())) + ".sqlite";
-    std::remove(path.c_str());
+    char templ[] = "/tmp/takt_tick_bench_XXXXXX";
+    char* createdDir = ::mkdtemp(templ);
+    if (!createdDir)
+        return 2;
+    const std::string runDir = createdDir;
+    const std::string path = runDir + "/state.sqlite";
     auto clock = std::make_shared<ManualClock>(1000);
     auto store = std::make_shared<SqliteStateStore>(path);
     auto registry = std::make_shared<AgentRegistry>();
@@ -61,6 +65,7 @@ int main(int argc, char** argv)
     std::sort(samples.begin(), samples.end());
     std::printf("flows=%d tick_median_ms=%.3f tick_p95_ms=%.3f\n",
                 count, samples[5], samples[10]);
-    std::remove(path.c_str());
+    std::error_code ignored;
+    std::filesystem::remove_all(runDir, ignored);
     return 0;
 }
