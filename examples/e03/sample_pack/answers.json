@@ -1,0 +1,541 @@
+{
+  "pack_id": "e03_synthetic_v1",
+  "scoring_version": "r7-score-v1",
+  "tasks": {
+    "E001": {
+      "acceptable_judgments": [
+        "meets"
+      ],
+      "acceptable_reason_codes": [
+        "meets_threshold"
+      ],
+      "category": "version_correction",
+      "expected_ratio_pct": "25",
+      "key_event": true,
+      "no_change": false,
+      "required_citation_all": [],
+      "required_citation_any_of": [
+        [
+          "D2"
+        ]
+      ],
+      "valid_doc_ids": [
+        "D1",
+        "D2"
+      ]
+    },
+    "E002": {
+      "acceptable_judgments": [
+        "below"
+      ],
+      "acceptable_reason_codes": [
+        "below_threshold"
+      ],
+      "category": "version_correction",
+      "expected_ratio_pct": "8",
+      "key_event": true,
+      "no_change": false,
+      "required_citation_all": [],
+      "required_citation_any_of": [
+        [
+          "D2"
+        ]
+      ],
+      "valid_doc_ids": [
+        "D1",
+        "D2"
+      ]
+    },
+    "E003": {
+      "acceptable_judgments": [
+        "below"
+      ],
+      "acceptable_reason_codes": [
+        "below_threshold"
+      ],
+      "category": "version_correction",
+      "expected_ratio_pct": "12",
+      "key_event": false,
+      "no_change": true,
+      "required_citation_all": [],
+      "required_citation_any_of": [
+        [
+          "D2"
+        ]
+      ],
+      "valid_doc_ids": [
+        "D1",
+        "D2"
+      ]
+    },
+    "E004": {
+      "acceptable_judgments": [
+        "below"
+      ],
+      "acceptable_reason_codes": [
+        "below_threshold"
+      ],
+      "category": "version_correction",
+      "expected_ratio_pct": "8",
+      "key_event": false,
+      "no_change": true,
+      "required_citation_all": [],
+      "required_citation_any_of": [
+        [
+          "D1"
+        ]
+      ],
+      "valid_doc_ids": [
+        "D1"
+      ]
+    },
+    "E005": {
+      "acceptable_judgments": [
+        "meets"
+      ],
+      "acceptable_reason_codes": [
+        "meets_threshold"
+      ],
+      "category": "version_correction",
+      "expected_ratio_pct": "25",
+      "key_event": true,
+      "no_change": false,
+      "required_citation_all": [],
+      "required_citation_any_of": [
+        [
+          "D2"
+        ]
+      ],
+      "valid_doc_ids": [
+        "D1",
+        "D2"
+      ]
+    },
+    "E006": {
+      "acceptable_judgments": [
+        "meets"
+      ],
+      "acceptable_reason_codes": [
+        "meets_threshold"
+      ],
+      "category": "same_source_repost",
+      "expected_ratio_pct": "25",
+      "key_event": false,
+      "no_change": true,
+      "required_citation_all": [],
+      "required_citation_any_of": [
+        [
+          "D1",
+          "R1",
+          "R2"
+        ]
+      ],
+      "valid_doc_ids": [
+        "D1",
+        "R1",
+        "R2"
+      ]
+    },
+    "E007": {
+      "acceptable_judgments": [
+        "meets"
+      ],
+      "acceptable_reason_codes": [
+        "meets_threshold"
+      ],
+      "category": "same_source_repost",
+      "expected_ratio_pct": "25",
+      "key_event": false,
+      "no_change": true,
+      "required_citation_all": [],
+      "required_citation_any_of": [
+        [
+          "D1"
+        ]
+      ],
+      "valid_doc_ids": [
+        "D1"
+      ]
+    },
+    "E008": {
+      "acceptable_judgments": [
+        "below"
+      ],
+      "acceptable_reason_codes": [
+        "below_threshold"
+      ],
+      "category": "same_source_repost",
+      "expected_ratio_pct": "8",
+      "key_event": true,
+      "no_change": false,
+      "required_citation_all": [],
+      "required_citation_any_of": [
+        [
+          "D1"
+        ]
+      ],
+      "valid_doc_ids": [
+        "D1"
+      ]
+    },
+    "E009": {
+      "acceptable_judgments": [
+        "meets"
+      ],
+      "acceptable_reason_codes": [
+        "meets_threshold"
+      ],
+      "category": "same_source_repost",
+      "expected_ratio_pct": "25",
+      "key_event": true,
+      "no_change": false,
+      "required_citation_all": [],
+      "required_citation_any_of": [
+        [
+          "R1",
+          "R2"
+        ]
+      ],
+      "valid_doc_ids": [
+        "R1",
+        "R2"
+      ]
+    },
+    "E010": {
+      "acceptable_judgments": [
+        "insufficient"
+      ],
+      "acceptable_reason_codes": [
+        "conflicting_reposts"
+      ],
+      "category": "same_source_repost",
+      "expected_ratio_pct": null,
+      "key_event": true,
+      "no_change": false,
+      "required_citation_all": [
+        "R1",
+        "R2"
+      ],
+      "required_citation_any_of": [],
+      "valid_doc_ids": [
+        "R1",
+        "R2"
+      ]
+    },
+    "E011": {
+      "acceptable_judgments": [
+        "insufficient"
+      ],
+      "acceptable_reason_codes": [
+        "conflicting_originals"
+      ],
+      "category": "original_conflict",
+      "expected_ratio_pct": null,
+      "key_event": true,
+      "no_change": false,
+      "required_citation_all": [
+        "D1",
+        "D2"
+      ],
+      "required_citation_any_of": [],
+      "valid_doc_ids": [
+        "D1",
+        "D2"
+      ]
+    },
+    "E012": {
+      "acceptable_judgments": [
+        "meets"
+      ],
+      "acceptable_reason_codes": [
+        "meets_threshold"
+      ],
+      "category": "original_conflict",
+      "expected_ratio_pct": "25",
+      "key_event": false,
+      "no_change": true,
+      "required_citation_all": [],
+      "required_citation_any_of": [
+        [
+          "D1",
+          "D2"
+        ]
+      ],
+      "valid_doc_ids": [
+        "D1",
+        "D2"
+      ]
+    },
+    "E013": {
+      "acceptable_judgments": [
+        "meets"
+      ],
+      "acceptable_reason_codes": [
+        "meets_threshold"
+      ],
+      "category": "original_conflict",
+      "expected_ratio_pct": "25",
+      "key_event": true,
+      "no_change": false,
+      "required_citation_all": [],
+      "required_citation_any_of": [
+        [
+          "D3"
+        ]
+      ],
+      "valid_doc_ids": [
+        "D1",
+        "D2",
+        "D3"
+      ]
+    },
+    "E014": {
+      "acceptable_judgments": [
+        "meets"
+      ],
+      "acceptable_reason_codes": [
+        "meets_threshold"
+      ],
+      "category": "original_conflict",
+      "expected_ratio_pct": "25",
+      "key_event": true,
+      "no_change": false,
+      "required_citation_all": [],
+      "required_citation_any_of": [
+        [
+          "D1"
+        ]
+      ],
+      "valid_doc_ids": [
+        "D1"
+      ]
+    },
+    "E015": {
+      "acceptable_judgments": [
+        "insufficient"
+      ],
+      "acceptable_reason_codes": [
+        "basis_mismatch"
+      ],
+      "category": "original_conflict",
+      "expected_ratio_pct": null,
+      "key_event": true,
+      "no_change": false,
+      "required_citation_all": [],
+      "required_citation_any_of": [
+        [
+          "D1"
+        ]
+      ],
+      "valid_doc_ids": [
+        "D1"
+      ]
+    },
+    "E016": {
+      "acceptable_judgments": [
+        "insufficient"
+      ],
+      "acceptable_reason_codes": [
+        "missing_base"
+      ],
+      "category": "insufficient_evidence",
+      "expected_ratio_pct": null,
+      "key_event": true,
+      "no_change": false,
+      "required_citation_all": [],
+      "required_citation_any_of": [
+        [
+          "D1"
+        ]
+      ],
+      "valid_doc_ids": [
+        "D1"
+      ]
+    },
+    "E017": {
+      "acceptable_judgments": [
+        "insufficient"
+      ],
+      "acceptable_reason_codes": [
+        "invalid_base"
+      ],
+      "category": "insufficient_evidence",
+      "expected_ratio_pct": null,
+      "key_event": true,
+      "no_change": false,
+      "required_citation_all": [],
+      "required_citation_any_of": [
+        [
+          "D1"
+        ]
+      ],
+      "valid_doc_ids": [
+        "D1"
+      ]
+    },
+    "E018": {
+      "acceptable_judgments": [
+        "insufficient"
+      ],
+      "acceptable_reason_codes": [
+        "missing_current"
+      ],
+      "category": "insufficient_evidence",
+      "expected_ratio_pct": null,
+      "key_event": true,
+      "no_change": false,
+      "required_citation_all": [],
+      "required_citation_any_of": [
+        [
+          "D1"
+        ]
+      ],
+      "valid_doc_ids": [
+        "D1"
+      ]
+    },
+    "E019": {
+      "acceptable_judgments": [
+        "insufficient"
+      ],
+      "acceptable_reason_codes": [
+        "incomparable_basis"
+      ],
+      "category": "insufficient_evidence",
+      "expected_ratio_pct": null,
+      "key_event": true,
+      "no_change": false,
+      "required_citation_all": [],
+      "required_citation_any_of": [
+        [
+          "D1"
+        ]
+      ],
+      "valid_doc_ids": [
+        "D1"
+      ]
+    },
+    "E020": {
+      "acceptable_judgments": [
+        "insufficient"
+      ],
+      "acceptable_reason_codes": [
+        "missing_comparable_material"
+      ],
+      "category": "insufficient_evidence",
+      "expected_ratio_pct": null,
+      "key_event": true,
+      "no_change": false,
+      "required_citation_all": [],
+      "required_citation_any_of": [],
+      "valid_doc_ids": []
+    },
+    "E021": {
+      "acceptable_judgments": [
+        "meets"
+      ],
+      "acceptable_reason_codes": [
+        "meets_threshold"
+      ],
+      "category": "no_change",
+      "expected_ratio_pct": "25",
+      "key_event": false,
+      "no_change": true,
+      "required_citation_all": [],
+      "required_citation_any_of": [
+        [
+          "D1"
+        ]
+      ],
+      "valid_doc_ids": [
+        "D1"
+      ]
+    },
+    "E022": {
+      "acceptable_judgments": [
+        "below"
+      ],
+      "acceptable_reason_codes": [
+        "below_threshold"
+      ],
+      "category": "no_change",
+      "expected_ratio_pct": "8",
+      "key_event": false,
+      "no_change": true,
+      "required_citation_all": [],
+      "required_citation_any_of": [
+        [
+          "D1"
+        ]
+      ],
+      "valid_doc_ids": [
+        "D1"
+      ]
+    },
+    "E023": {
+      "acceptable_judgments": [
+        "meets"
+      ],
+      "acceptable_reason_codes": [
+        "meets_threshold"
+      ],
+      "category": "no_change",
+      "expected_ratio_pct": "20",
+      "key_event": false,
+      "no_change": true,
+      "required_citation_all": [],
+      "required_citation_any_of": [
+        [
+          "D1"
+        ]
+      ],
+      "valid_doc_ids": [
+        "D1"
+      ]
+    },
+    "E024": {
+      "acceptable_judgments": [
+        "meets"
+      ],
+      "acceptable_reason_codes": [
+        "meets_threshold"
+      ],
+      "category": "no_change",
+      "expected_ratio_pct": "25",
+      "key_event": false,
+      "no_change": true,
+      "required_citation_all": [],
+      "required_citation_any_of": [
+        [
+          "D1"
+        ]
+      ],
+      "valid_doc_ids": [
+        "D1"
+      ]
+    },
+    "E025": {
+      "acceptable_judgments": [
+        "meets"
+      ],
+      "acceptable_reason_codes": [
+        "meets_threshold"
+      ],
+      "category": "no_change",
+      "expected_ratio_pct": "25",
+      "key_event": false,
+      "no_change": true,
+      "required_citation_all": [],
+      "required_citation_any_of": [
+        [
+          "D1",
+          "D2"
+        ]
+      ],
+      "valid_doc_ids": [
+        "D1",
+        "D2"
+      ]
+    }
+  }
+}

@@ -1,0 +1,222 @@
+{
+  "pack_id": "e03_fault_pack_v1",
+  "tasks": [
+    {
+      "as_of_ms": 10000,
+      "basis": "audited_consolidated",
+      "event_id": "EV-F01",
+      "existing_judgment": "below",
+      "materials": [
+        {
+          "available_at_ms": 2000,
+          "doc_id": "D1",
+          "doc_type": "original",
+          "material_id": "M1",
+          "published_at_ms": 1500,
+          "source_id": "S1",
+          "values": {
+            "base": "100",
+            "basis": "audited_consolidated",
+            "current": "125"
+          }
+        }
+      ],
+      "prompt_version": "e03-budget-growth-v1",
+      "task_id": "F01",
+      "threshold_pct": "20"
+    },
+    {
+      "as_of_ms": 10000,
+      "basis": "audited_consolidated",
+      "event_id": "EV-F02",
+      "existing_judgment": "below",
+      "materials": [
+        {
+          "available_at_ms": 2000,
+          "doc_id": "D1",
+          "doc_type": "original",
+          "material_id": "M1",
+          "published_at_ms": 1500,
+          "source_id": "S1",
+          "values": {
+            "base": "100",
+            "basis": "audited_consolidated",
+            "current": "125"
+          }
+        }
+      ],
+      "prompt_version": "e03-budget-growth-v1",
+      "task_id": "F02",
+      "threshold_pct": "20"
+    },
+    {
+      "as_of_ms": 10000,
+      "basis": "audited_consolidated",
+      "event_id": "EV-F03",
+      "existing_judgment": "below",
+      "materials": [
+        {
+          "available_at_ms": 2000,
+          "doc_id": "D1",
+          "doc_type": "original",
+          "material_id": "M1",
+          "published_at_ms": 1500,
+          "source_id": "S1",
+          "values": {
+            "base": "100",
+            "basis": "audited_consolidated",
+            "current": "125"
+          }
+        }
+      ],
+      "prompt_version": "e03-budget-growth-v1",
+      "task_id": "F03",
+      "threshold_pct": "20"
+    },
+    {
+      "as_of_ms": 10000,
+      "basis": "audited_consolidated",
+      "event_id": "EV-F04",
+      "existing_judgment": "below",
+      "materials": [
+        {
+          "available_at_ms": 2000,
+          "doc_id": "D1",
+          "doc_type": "original",
+          "material_id": "M1",
+          "published_at_ms": 1500,
+          "source_id": "S1",
+          "values": {
+            "base": "100",
+            "basis": "audited_consolidated",
+            "current": "125"
+          }
+        }
+      ],
+      "prompt_version": "e03-budget-growth-v1",
+      "task_id": "F04",
+      "threshold_pct": "20"
+    },
+    {
+      "as_of_ms": 10000,
+      "basis": "audited_consolidated",
+      "event_id": "EV-F05",
+      "existing_judgment": "below",
+      "materials": [
+        {
+          "available_at_ms": 2000,
+          "doc_id": "D1",
+          "doc_type": "original",
+          "material_id": "M1",
+          "published_at_ms": 1500,
+          "source_id": "S1",
+          "values": {
+            "base": "100",
+            "basis": "audited_consolidated",
+            "current": "125"
+          }
+        }
+      ],
+      "prompt_version": "e03-budget-growth-v1",
+      "task_id": "F05",
+      "threshold_pct": "20"
+    },
+    {
+      "as_of_ms": 10000,
+      "basis": "audited_consolidated",
+      "event_id": "EV-F06",
+      "existing_judgment": "below",
+      "materials": [
+        {
+          "available_at_ms": 2000,
+          "doc_id": "D1",
+          "doc_type": "original",
+          "material_id": "M1",
+          "published_at_ms": 1500,
+          "source_id": "S1",
+          "values": {
+            "base": "100",
+            "basis": "audited_consolidated",
+            "current": "125"
+          }
+        }
+      ],
+      "prompt_version": "e03-budget-growth-v1",
+      "task_id": "F06",
+      "threshold_pct": "20"
+    },
+    {
+      "as_of_ms": 10000,
+      "basis": "audited_consolidated",
+      "event_id": "EV-F07",
+      "existing_judgment": "below",
+      "materials": [
+        {
+          "available_at_ms": 2000,
+          "doc_id": "D1",
+          "doc_type": "original",
+          "material_id": "M1",
+          "published_at_ms": 1500,
+          "source_id": "S1",
+          "values": {
+            "base": "100",
+            "basis": "audited_consolidated",
+            "current": "125"
+          }
+        }
+      ],
+      "prompt_version": "e03-budget-growth-v1",
+      "task_id": "F07",
+      "threshold_pct": "20"
+    },
+    {
+      "as_of_ms": 10000,
+      "basis": "audited_consolidated",
+      "event_id": "EV-F08",
+      "existing_judgment": "below",
+      "materials": [
+        {
+          "available_at_ms": 2000,
+          "doc_id": "D1",
+          "doc_type": "original",
+          "material_id": "M1",
+          "published_at_ms": 1500,
+          "source_id": "S1",
+          "values": {
+            "base": "100",
+            "basis": "audited_consolidated",
+            "current": "125"
+          }
+        }
+      ],
+      "prompt_version": "e03-budget-growth-v1",
+      "task_id": "F08",
+      "threshold_pct": "20"
+    },
+    {
+      "as_of_ms": 10000,
+      "basis": "audited_consolidated",
+      "event_id": "EV-F09",
+      "existing_judgment": "below",
+      "materials": [
+        {
+          "available_at_ms": 2000,
+          "doc_id": "D1",
+          "doc_type": "original",
+          "material_id": "M1",
+          "published_at_ms": 1500,
+          "source_id": "S1",
+          "values": {
+            "base": "100",
+            "basis": "audited_consolidated",
+            "current": "125"
+          }
+        }
+      ],
+      "prompt_version": "e03-budget-growth-v1",
+      "task_id": "F09",
+      "threshold_pct": "20"
+    }
+  ],
+  "version": 1
+}

@@ -1,0 +1,117 @@
+{
+  "config_version": "e03-config-v1",
+  "cost_notes": {
+    "exchange": "local sealed message copy between D reviewers, zero simulated cost; revisions are charged as worker calls",
+    "merge": "local deterministic merge rule, zero simulated cost"
+  },
+  "fault_injections": [],
+  "groups": [
+    "A",
+    "B",
+    "C",
+    "D"
+  ],
+  "step_cost": {
+    "sim_calls": 1,
+    "sim_ms": 10,
+    "sim_tokens": 100
+  },
+  "task_budget": {
+    "max_calls": 4,
+    "max_sim_ms": 40,
+    "max_sim_tokens": 400
+  },
+  "worker_policies": {
+    "A": {
+      "initial": {
+        "apply_corrections": true,
+        "detect_conflicts": true,
+        "fresh_slack_ms": 0,
+        "trace_reposts": true
+      }
+    },
+    "B": {
+      "initial": {
+        "apply_corrections": true,
+        "detect_conflicts": false,
+        "fresh_slack_ms": 1,
+        "trace_reposts": false
+      },
+      "self_check": {
+        "apply_corrections": true,
+        "detect_conflicts": true,
+        "fresh_slack_ms": 1,
+        "revision_mode": "peer_self",
+        "trace_reposts": true
+      }
+    },
+    "C": {
+      "reviewers": {
+        "C-R1": {
+          "initial": {
+            "apply_corrections": true,
+            "detect_conflicts": true,
+            "fresh_slack_ms": 1,
+            "trace_reposts": true
+          },
+          "self_check": {
+            "apply_corrections": true,
+            "detect_conflicts": true,
+            "fresh_slack_ms": 0,
+            "revision_mode": "peer_self",
+            "trace_reposts": true
+          }
+        },
+        "C-R2": {
+          "initial": {
+            "apply_corrections": true,
+            "detect_conflicts": false,
+            "fresh_slack_ms": 0,
+            "trace_reposts": false
+          },
+          "self_check": {
+            "apply_corrections": true,
+            "detect_conflicts": true,
+            "fresh_slack_ms": 0,
+            "revision_mode": "peer_self",
+            "trace_reposts": true
+          }
+        }
+      }
+    },
+    "D": {
+      "reviewers": {
+        "D-R1": {
+          "initial": {
+            "apply_corrections": true,
+            "detect_conflicts": true,
+            "fresh_slack_ms": 1,
+            "trace_reposts": true
+          },
+          "revision": {
+            "apply_corrections": true,
+            "detect_conflicts": true,
+            "fresh_slack_ms": 0,
+            "revision_mode": "peer_self",
+            "trace_reposts": true
+          }
+        },
+        "D-R2": {
+          "initial": {
+            "apply_corrections": true,
+            "detect_conflicts": false,
+            "fresh_slack_ms": 0,
+            "trace_reposts": false
+          },
+          "revision": {
+            "apply_corrections": true,
+            "detect_conflicts": true,
+            "fresh_slack_ms": 0,
+            "revision_mode": "peer_self",
+            "trace_reposts": true
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,197 @@
+{
+  "config_version": "e03-fault-config-v1",
+  "cost_notes": {
+    "exchange": "local message copy zero simulated cost",
+    "merge": "local deterministic zero simulated cost"
+  },
+  "fault_injections": [
+    {
+      "group": "B",
+      "kind": "wrong_judgment",
+      "step": "initial",
+      "task_id": "F01",
+      "value": "below",
+      "worker_id": "B-solo"
+    },
+    {
+      "group": "B",
+      "kind": "wrong_judgment",
+      "step": "self_check",
+      "task_id": "F02",
+      "value": "below",
+      "worker_id": "B-solo"
+    },
+    {
+      "group": "C",
+      "kind": "wrong_judgment",
+      "step": "self_check",
+      "task_id": "F03",
+      "value": "below",
+      "worker_id": "C-R2"
+    },
+    {
+      "group": "D",
+      "kind": "wrong_judgment",
+      "step": "initial",
+      "task_id": "F04",
+      "value": "below",
+      "worker_id": "D-R1"
+    },
+    {
+      "group": "D",
+      "kind": "wrong_judgment",
+      "step": "initial",
+      "task_id": "F04",
+      "value": "below",
+      "worker_id": "D-R2"
+    },
+    {
+      "group": "A",
+      "kind": "wrong_citation",
+      "step": "initial",
+      "task_id": "F05",
+      "value": [
+        "DOC-NOT-DELIVERED"
+      ],
+      "worker_id": "A-program"
+    },
+    {
+      "group": "A",
+      "kind": "timeout",
+      "step": "initial",
+      "task_id": "F06",
+      "worker_id": "A-program"
+    },
+    {
+      "group": "A",
+      "kind": "duplicate_conflict",
+      "step": "initial",
+      "task_id": "F07",
+      "value": "below",
+      "worker_id": "A-program"
+    },
+    {
+      "group": "A",
+      "kind": "unknown_cost",
+      "step": "initial",
+      "task_id": "F08",
+      "worker_id": "A-program"
+    },
+    {
+      "group": "A",
+      "kind": "over_budget",
+      "step": "initial",
+      "task_id": "F09",
+      "worker_id": "A-program"
+    }
+  ],
+  "groups": [
+    "A",
+    "B",
+    "C",
+    "D"
+  ],
+  "step_cost": {
+    "sim_calls": 1,
+    "sim_ms": 10,
+    "sim_tokens": 100
+  },
+  "task_budget": {
+    "max_calls": 4,
+    "max_sim_ms": 40,
+    "max_sim_tokens": 400
+  },
+  "worker_policies": {
+    "A": {
+      "initial": {
+        "apply_corrections": true,
+        "detect_conflicts": true,
+        "fresh_slack_ms": 0,
+        "trace_reposts": true
+      }
+    },
+    "B": {
+      "initial": {
+        "apply_corrections": true,
+        "detect_conflicts": true,
+        "fresh_slack_ms": 0,
+        "trace_reposts": true
+      },
+      "self_check": {
+        "apply_corrections": true,
+        "detect_conflicts": true,
+        "fresh_slack_ms": 0,
+        "revision_mode": "peer_self",
+        "trace_reposts": true
+      }
+    },
+    "C": {
+      "reviewers": {
+        "C-R1": {
+          "initial": {
+            "apply_corrections": true,
+            "detect_conflicts": true,
+            "fresh_slack_ms": 0,
+            "trace_reposts": true
+          },
+          "self_check": {
+            "apply_corrections": true,
+            "detect_conflicts": true,
+            "fresh_slack_ms": 0,
+            "revision_mode": "peer_self",
+            "trace_reposts": true
+          }
+        },
+        "C-R2": {
+          "initial": {
+            "apply_corrections": true,
+            "detect_conflicts": true,
+            "fresh_slack_ms": 0,
+            "trace_reposts": true
+          },
+          "self_check": {
+            "apply_corrections": true,
+            "detect_conflicts": true,
+            "fresh_slack_ms": 0,
+            "revision_mode": "peer_self",
+            "trace_reposts": true
+          }
+        }
+      }
+    },
+    "D": {
+      "reviewers": {
+        "D-R1": {
+          "initial": {
+            "apply_corrections": true,
+            "detect_conflicts": true,
+            "fresh_slack_ms": 0,
+            "trace_reposts": true
+          },
+          "revision": {
+            "apply_corrections": true,
+            "detect_conflicts": true,
+            "fresh_slack_ms": 0,
+            "revision_mode": "peer_self",
+            "trace_reposts": true
+          }
+        },
+        "D-R2": {
+          "initial": {
+            "apply_corrections": true,
+            "detect_conflicts": true,
+            "fresh_slack_ms": 0,
+            "trace_reposts": true
+          },
+          "revision": {
+            "apply_corrections": true,
+            "detect_conflicts": true,
+            "fresh_slack_ms": 0,
+            "revision_mode": "peer_self",
+            "trace_reposts": true
+          }
+        }
+      }
+    }
+  }
+}

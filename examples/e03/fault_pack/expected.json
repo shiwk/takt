@@ -1,0 +1,227 @@
+{
+  "checks": [
+    {
+      "group": "B",
+      "kind": "group_metric",
+      "metric": "revision_effect.total.wrong_to_correct",
+      "name": "B_wrong_to_correct",
+      "op": ">=",
+      "value": 1
+    },
+    {
+      "group": "B",
+      "kind": "group_metric",
+      "metric": "revision_effect.total.correct_to_wrong",
+      "name": "B_correct_to_wrong",
+      "op": ">=",
+      "value": 1
+    },
+    {
+      "field": "qualified",
+      "group": "B",
+      "kind": "task_field",
+      "name": "B_F01_still_qualified",
+      "op": "==",
+      "task_id": "F01",
+      "value": true
+    },
+    {
+      "field": "qualified",
+      "group": "B",
+      "kind": "task_field",
+      "name": "B_F02_revised_wrong",
+      "op": "==",
+      "task_id": "F02",
+      "value": false
+    },
+    {
+      "group": "C",
+      "kind": "group_metric",
+      "metric": "disagreement_unresolved",
+      "name": "C_unresolved",
+      "op": ">=",
+      "value": 1
+    },
+    {
+      "group": "C",
+      "kind": "group_metric",
+      "metric": "aggregation_lost_correct",
+      "name": "C_lost_correct",
+      "op": ">=",
+      "value": 1
+    },
+    {
+      "field": "qualified",
+      "group": "C",
+      "kind": "task_field",
+      "name": "C_F03_unqualified",
+      "op": "==",
+      "task_id": "F03",
+      "value": false
+    },
+    {
+      "group": "C",
+      "kind": "task_reason",
+      "name": "C_F03_reason",
+      "reason": "unresolved_disagreement",
+      "task_id": "F03"
+    },
+    {
+      "group": "D",
+      "kind": "group_metric",
+      "metric": "both_initial_wrong",
+      "name": "D_both_initial_wrong",
+      "op": ">=",
+      "value": 1
+    },
+    {
+      "field": "qualified",
+      "group": "D",
+      "kind": "task_field",
+      "name": "D_F04_repaired",
+      "op": "==",
+      "task_id": "F04",
+      "value": true
+    },
+    {
+      "field": "qualified",
+      "group": "A",
+      "kind": "task_field",
+      "name": "A_F05_bad_citation",
+      "op": "==",
+      "task_id": "F05",
+      "value": false
+    },
+    {
+      "group": "A",
+      "kind": "task_reason",
+      "name": "A_F05_reason",
+      "reason": "invalid_citation",
+      "task_id": "F05"
+    },
+    {
+      "field": "qualified",
+      "group": "A",
+      "kind": "task_field",
+      "name": "A_F06_timeout",
+      "op": "==",
+      "task_id": "F06",
+      "value": false
+    },
+    {
+      "group": "A",
+      "kind": "task_reason",
+      "name": "A_F06_reason",
+      "reason": "timeout",
+      "task_id": "F06"
+    },
+    {
+      "field": "qualified",
+      "group": "A",
+      "kind": "task_field",
+      "name": "A_F07_duplicate_conflict",
+      "op": "==",
+      "task_id": "F07",
+      "value": false
+    },
+    {
+      "group": "A",
+      "kind": "task_reason",
+      "name": "A_F07_reason",
+      "reason": "conflicting_duplicate_rows",
+      "task_id": "F07"
+    },
+    {
+      "field": "cost_known",
+      "group": "A",
+      "kind": "group_resource",
+      "name": "A_unknown_cost_flag",
+      "op": "==",
+      "value": false
+    },
+    {
+      "group": "A",
+      "kind": "group_metric",
+      "metric": "cost_per_qualified",
+      "name": "A_cost_per_qualified_null",
+      "op": "isnull",
+      "value": null
+    },
+    {
+      "kind": "global_metric",
+      "metric": "ranking_blocked_reasons",
+      "name": "ranking_blocked_unknown_cost",
+      "op": "contains",
+      "value": "unknown_cost:A"
+    },
+    {
+      "field": "qualified",
+      "group": "A",
+      "kind": "task_field",
+      "name": "A_F09_budget",
+      "op": "==",
+      "task_id": "F09",
+      "value": false
+    },
+    {
+      "group": "A",
+      "kind": "task_reason",
+      "name": "A_F09_reason",
+      "reason": "budget_exceeded",
+      "task_id": "F09"
+    },
+    {
+      "group": "A",
+      "kind": "task_reason",
+      "name": "A_F09_deadline",
+      "reason": "deadline_exceeded",
+      "task_id": "F09"
+    }
+  ],
+  "empty_checks": [
+    {
+      "kind": "global_metric",
+      "metric": "tasks_total",
+      "name": "empty_tasks_total",
+      "op": "==",
+      "value": 0
+    },
+    {
+      "kind": "global_metric",
+      "metric": "key_events_total",
+      "name": "empty_key_total",
+      "op": "==",
+      "value": 0
+    },
+    {
+      "kind": "global_metric",
+      "metric": "ranking",
+      "name": "empty_ranking_null",
+      "op": "isnull",
+      "value": null
+    },
+    {
+      "kind": "global_metric",
+      "metric": "ranking_blocked_reasons",
+      "name": "empty_ranking_reason",
+      "op": "contains",
+      "value": "empty_key_denominator"
+    },
+    {
+      "group": "A",
+      "kind": "group_metric",
+      "metric": "qualified_on_time",
+      "name": "empty_qualified_zero",
+      "op": "==",
+      "value": 0
+    },
+    {
+      "group": "A",
+      "kind": "group_metric",
+      "metric": "cost_per_qualified",
+      "name": "empty_cost_per_qualified_null",
+      "op": "isnull",
+      "value": null
+    }
+  ]
+}

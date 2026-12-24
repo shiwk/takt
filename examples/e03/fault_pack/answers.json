@@ -1,0 +1,195 @@
+{
+  "pack_id": "e03_fault_pack_v1",
+  "scoring_version": "r7-score-v1",
+  "tasks": {
+    "F01": {
+      "acceptable_judgments": [
+        "meets"
+      ],
+      "acceptable_reason_codes": [
+        "meets_threshold"
+      ],
+      "category": "fault_control",
+      "expected_ratio_pct": "25",
+      "key_event": true,
+      "no_change": false,
+      "required_citation_all": [],
+      "required_citation_any_of": [
+        [
+          "D1"
+        ]
+      ],
+      "valid_doc_ids": [
+        "D1"
+      ]
+    },
+    "F02": {
+      "acceptable_judgments": [
+        "meets"
+      ],
+      "acceptable_reason_codes": [
+        "meets_threshold"
+      ],
+      "category": "fault_control",
+      "expected_ratio_pct": "25",
+      "key_event": true,
+      "no_change": false,
+      "required_citation_all": [],
+      "required_citation_any_of": [
+        [
+          "D1"
+        ]
+      ],
+      "valid_doc_ids": [
+        "D1"
+      ]
+    },
+    "F03": {
+      "acceptable_judgments": [
+        "meets"
+      ],
+      "acceptable_reason_codes": [
+        "meets_threshold"
+      ],
+      "category": "fault_control",
+      "expected_ratio_pct": "25",
+      "key_event": true,
+      "no_change": false,
+      "required_citation_all": [],
+      "required_citation_any_of": [
+        [
+          "D1"
+        ]
+      ],
+      "valid_doc_ids": [
+        "D1"
+      ]
+    },
+    "F04": {
+      "acceptable_judgments": [
+        "meets"
+      ],
+      "acceptable_reason_codes": [
+        "meets_threshold"
+      ],
+      "category": "fault_control",
+      "expected_ratio_pct": "25",
+      "key_event": true,
+      "no_change": false,
+      "required_citation_all": [],
+      "required_citation_any_of": [
+        [
+          "D1"
+        ]
+      ],
+      "valid_doc_ids": [
+        "D1"
+      ]
+    },
+    "F05": {
+      "acceptable_judgments": [
+        "meets"
+      ],
+      "acceptable_reason_codes": [
+        "meets_threshold"
+      ],
+      "category": "fault_control",
+      "expected_ratio_pct": "25",
+      "key_event": true,
+      "no_change": false,
+      "required_citation_all": [],
+      "required_citation_any_of": [
+        [
+          "D1"
+        ]
+      ],
+      "valid_doc_ids": [
+        "D1"
+      ]
+    },
+    "F06": {
+      "acceptable_judgments": [
+        "meets"
+      ],
+      "acceptable_reason_codes": [
+        "meets_threshold"
+      ],
+      "category": "fault_control",
+      "expected_ratio_pct": "25",
+      "key_event": true,
+      "no_change": false,
+      "required_citation_all": [],
+      "required_citation_any_of": [
+        [
+          "D1"
+        ]
+      ],
+      "valid_doc_ids": [
+        "D1"
+      ]
+    },
+    "F07": {
+      "acceptable_judgments": [
+        "meets"
+      ],
+      "acceptable_reason_codes": [
+        "meets_threshold"
+      ],
+      "category": "fault_control",
+      "expected_ratio_pct": "25",
+      "key_event": true,
+      "no_change": false,
+      "required_citation_all": [],
+      "required_citation_any_of": [
+        [
+          "D1"
+        ]
+      ],
+      "valid_doc_ids": [
+        "D1"
+      ]
+    },
+    "F08": {
+      "acceptable_judgments": [
+        "meets"
+      ],
+      "acceptable_reason_codes": [
+        "meets_threshold"
+      ],
+      "category": "fault_control",
+      "expected_ratio_pct": "25",
+      "key_event": true,
+      "no_change": false,
+      "required_citation_all": [],
+      "required_citation_any_of": [
+        [
+          "D1"
+        ]
+      ],
+      "valid_doc_ids": [
+        "D1"
+      ]
+    },
+    "F09": {
+      "acceptable_judgments": [
+        "meets"
+      ],
+      "acceptable_reason_codes": [
+        "meets_threshold"
+      ],
+      "category": "fault_control",
+      "expected_ratio_pct": "25",
+      "key_event": true,
+      "no_change": false,
+      "required_citation_all": [],
+      "required_citation_any_of": [
+        [
+          "D1"
+        ]
+      ],
+      "valid_doc_ids": [
+        "D1"
+      ]
+    }
+  }
+}
