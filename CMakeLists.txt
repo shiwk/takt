@@ -185,3 +185,7 @@ if(TAKT_BUILD_TESTS)
         target_link_libraries(takt_usage_bench PRIVATE takt_agent takt_store_sqlite Threads::Threads)
     endif()
 endif()
+
+if(TAKT_ENABLE_SQLITE AND TAKT_WITH_CAPSULE)
+    add_subdirectory(examples/continuity)
+endif()
