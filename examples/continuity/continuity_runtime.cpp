@@ -54,14 +54,20 @@ std::string stringArray(const std::vector<std::string>& values)
 }
 
 std::string computeReviewOutput(const std::string& work,
-                                const rapidjson::Value& materials)
+                                const rapidjson::Value& materials,
+                                const std::string& nodeId)
 {
     const std::int64_t base = materials.HasMember("base") && materials["base"].IsInt64()
         ? materials["base"].GetInt64() : 0;
     const std::int64_t current = materials.HasMember("current") && materials["current"].IsInt64()
         ? materials["current"].GetInt64() : 0;
-    const std::int64_t correction = materials.HasMember("correction") && materials["correction"].IsInt64()
+    std::int64_t correction = materials.HasMember("correction") && materials["correction"].IsInt64()
         ? materials["correction"].GetInt64() : 0;
+    if (nodeId.find("-sub") != std::string::npos
+        && materials.HasMember("substitute_correction")
+        && materials["substitute_correction"].IsInt64()) {
+        correction = materials["substitute_correction"].GetInt64();
+    }
     const std::int64_t threshold = materials.HasMember("threshold") && materials["threshold"].IsInt64()
         ? materials["threshold"].GetInt64() : 0;
     const std::int64_t initialRatio = base == 0 ? 0 : (current - base) * 100 / base;
@@ -152,7 +158,8 @@ std::string computeDependencyOutput(const rapidjson::Value& materials)
         + "}";
 }
 
-std::string computeOutput(const std::string& workId, const rapidjson::Value& materials)
+std::string computeOutput(const std::string& workId, const std::string& nodeId,
+                          const rapidjson::Value& materials)
 {
     if (materials.HasMember("components") && materials.HasMember("announcements"))
         return computeDependencyOutput(materials);
@@ -162,7 +169,7 @@ std::string computeOutput(const std::string& workId, const rapidjson::Value& mat
         auto it = materials.FindMember("work");
         if (it != materials.MemberEnd() && it->value.IsString())
             work = std::string(it->value.GetString(), it->value.GetStringLength());
-        return computeReviewOutput(work, materials);
+        return computeReviewOutput(work, materials, nodeId);
     }
     return "{\"work\":" + quote(workId) + ",\"ok\":true}";
 }
@@ -243,7 +250,7 @@ capsule::sdk::AgentResult DeterministicRuntime::run(
     const int workVersion = canonical.HasMember("work_version") && canonical["work_version"].IsInt()
         ? canonical["work_version"].GetInt() : 0;
     const rapidjson::Value& materials = canonical["materials"];
-    result.output_json = computeOutput(workId, materials);
+    result.output_json = computeOutput(workId, nodeId, materials);
 
     UsageSpec usage;
     if (workId == "W17" && nodeId == "review_m4") {
@@ -266,6 +273,10 @@ capsule::sdk::AgentResult DeterministicRuntime::run(
             usage = {true, 700, 450, 250, "REV-M4"};
         else if (nodeId == "rev_m8")
             usage = {true, 500, 300, 200, "REV-M8"};
+        else if (nodeId.find("-sub") != std::string::npos)
+            usage = {true, 400, 250, 150, "SUB"};
+        else
+            usage = {true, 400, 250, 150, "SUB"};
     } else if (workId == "DEP") {
         result.ok = true;
         if (workVersion == 1)
@@ -279,6 +290,15 @@ capsule::sdk::AgentResult DeterministicRuntime::run(
     } else if (workId == "W28" || workId == "W29" || workId == "W36") {
         result.ok = true;
         usage = {true, 100, 70, 30, "U1"};
+    } else if (nodeId == "rev_m4") {
+        result.ok = true;
+        usage = {true, 700, 450, 250, "REV-M4"};
+    } else if (nodeId == "rev_m8") {
+        result.ok = true;
+        usage = {true, 500, 300, 200, "REV-M8"};
+    } else if (nodeId.find("-sub") != std::string::npos) {
+        result.ok = true;
+        usage = {true, 400, 250, 150, "SUB"};
     } else {
         result.ok = true;
         usage = {true, 100, 70, 30, "U1"};

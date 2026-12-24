@@ -38,6 +38,8 @@ int main(int argc, char** argv)
     std::string host = "127.0.0.1";
     unsigned port = 0;
     std::string intent;
+    std::string handoff;
+    int64_t nowMs = 0;
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -67,6 +69,10 @@ int main(int argc, char** argv)
                 port = static_cast<unsigned>(std::stoul(value(arg)));
             } else if (arg == "--intent") {
                 intent = value(arg);
+            } else if (arg == "--handoff") {
+                handoff = value(arg);
+            } else if (arg == "--now") {
+                nowMs = std::stoll(value(arg));
             } else {
                 std::cerr << errorJson("unknown argument: " + arg) << "\n";
                 return 2;
@@ -79,18 +85,33 @@ int main(int argc, char** argv)
     (void)json;
 
     if (!internalPhase.empty()) {
-        if (internalPhase != "recover") {
-            std::cout << errorJson("unknown internal phase") << "\n";
-            return 2;
+        if (internalPhase == "recover") {
+            if (root.empty() || intent.empty() || port == 0) {
+                std::cout << errorJson("internal recover requires root/port/intent") << "\n";
+                return 2;
+            }
+            const std::string result = continuity::runRecoverPhase(
+                root, host, static_cast<std::uint16_t>(port), intent);
+            std::cout << result << "\n";
+            return jsonOk(result) ? 0 : 1;
         }
-        if (root.empty() || intent.empty() || port == 0) {
-            std::cout << errorJson("internal recover requires root/port/intent") << "\n";
-            return 2;
+        if (internalPhase == "handoff-recover") {
+            if (root.empty() || handoff.empty() || port == 0) {
+                std::cout << errorJson("internal handoff-recover requires root/port/handoff") << "\n";
+                return 2;
+            }
+            continuity::AppStore app(root + "/app.sqlite");
+            if (!app.ok()) {
+                std::cout << errorJson("cannot open application database") << "\n";
+                return 1;
+            }
+            const std::string result = app.recoverHandoff(
+                handoff, host, static_cast<std::uint16_t>(port), nowMs);
+            std::cout << result << "\n";
+            return jsonOk(result) ? 0 : 1;
         }
-        const std::string result = continuity::runRecoverPhase(
-            root, host, static_cast<std::uint16_t>(port), intent);
-        std::cout << result << "\n";
-        return jsonOk(result) ? 0 : 1;
+        std::cout << errorJson("unknown internal phase") << "\n";
+        return 2;
     }
 
     if (queryMode) {

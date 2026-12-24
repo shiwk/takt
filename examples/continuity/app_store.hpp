@@ -33,6 +33,16 @@ struct ConfigInput {
     int wallSeconds = 30;
 };
 
+struct AuthorizationResult {
+    bool ok = false;
+    std::string reason;
+    std::string memberId;
+    std::string assignmentId;
+    std::string positionId;
+    std::string subjectMemberId;
+    std::string toJson() const;
+};
+
 struct NodeInput {
     std::string workId;
     std::string nodeId;
@@ -73,6 +83,9 @@ public:
                              std::string* error = nullptr);
     std::string assignmentStatus(const std::string& assignmentId,
                                  int64_t nowMs);
+    AuthorizationResult authorize(const std::string& memberId,
+                                  const std::string& assignmentId,
+                                  const std::string& action, int64_t nowMs) const;
     std::string checkAuthorization(const std::string& memberId,
                                    const std::string& assignmentId,
                                    const std::string& action, int64_t nowMs);
@@ -135,6 +148,39 @@ public:
     std::string getAttempt(const std::string& jobId,
                            const std::string& leaseId) const;
     std::string listWorkIntents(const std::string& workId) const;
+
+    // R6 delegation and reviewer handoff (implemented in handoff.cpp)
+    std::string openHandoff(const std::string& requestId,
+                            const std::string& actorMemberId,
+                            const std::string& actorAssignmentId,
+                            const std::string& handoffId,
+                            const std::string& workId, int workVersion,
+                            const std::string& reviewSlotId,
+                            const std::string& originalNodeId,
+                            const std::vector<std::string>& candidateMembers,
+                            int64_t nowMs);
+    std::string evaluateHandoffCandidates(const std::string& handoffId,
+                                          int64_t nowMs);
+    std::string inviteHandoff(const std::string& requestId,
+                              const std::string& actorMemberId,
+                              const std::string& actorAssignmentId,
+                              const std::string& handoffId,
+                              const std::string& memberId,
+                              int64_t expiresMs, int64_t nowMs);
+    std::string notifyHandoff(const std::string& handoffId, int64_t nowMs);
+    std::string respondHandoff(const std::string& requestId,
+                               const std::string& actorMemberId,
+                               const std::string& actorAssignmentId,
+                               const std::string& invitationId,
+                               const std::string& action,
+                               const std::string& note, int64_t nowMs);
+    std::string expireHandoffInvitations(const std::string& handoffId,
+                                         int64_t nowMs);
+    std::string recoverHandoff(const std::string& handoffId,
+                               const std::string& host, std::uint16_t port,
+                               int64_t nowMs);
+    std::string queryHandoff(const std::string& handoffId) const;
+    std::string handoffTodo(const std::string& handoffId) const;
 
 private:
     std::string canonicalInput(const std::string& workId, int version,

@@ -1,6 +1,9 @@
 #include "app_store.hpp"
+#include "handoff_internal.hpp"
 
 #include <rapidjson/document.h>
+#include <rapidjson/stringbuffer.h>
+#include <rapidjson/writer.h>
 #include <sqlite3.h>
 
 #include <algorithm>
@@ -437,6 +440,103 @@ CREATE TABLE IF NOT EXISTS intent_block (
   next_action TEXT NOT NULL DEFAULT '',
   created_ms INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS handoff (
+  handoff_id TEXT PRIMARY KEY,
+  work_id TEXT NOT NULL,
+  work_version INTEGER NOT NULL,
+  review_slot_id TEXT NOT NULL,
+  original_node_id TEXT NOT NULL,
+  original_holder_member_id TEXT NOT NULL,
+  original_holder_assignment_id TEXT NOT NULL,
+  config_id TEXT NOT NULL,
+  owner_member_id TEXT NOT NULL,
+  owner_assignment_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  current_member_id TEXT NOT NULL DEFAULT '',
+  current_assignment_id TEXT NOT NULL DEFAULT '',
+  current_node_id TEXT NOT NULL DEFAULT '',
+  handoff_version INTEGER NOT NULL DEFAULT 1,
+  todo_id TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL DEFAULT '',
+  next_action TEXT NOT NULL DEFAULT '',
+  wake_condition TEXT NOT NULL DEFAULT '',
+  created_ms INTEGER NOT NULL,
+  updated_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS handoff_candidate (
+  handoff_id TEXT NOT NULL,
+  member_id TEXT NOT NULL,
+  rank INTEGER NOT NULL,
+  approved_by_member_id TEXT NOT NULL,
+  approved_by_assignment_id TEXT NOT NULL,
+  created_ms INTEGER NOT NULL,
+  PRIMARY KEY (handoff_id, member_id)
+);
+CREATE TABLE IF NOT EXISTS handoff_evaluation (
+  handoff_id TEXT NOT NULL,
+  member_id TEXT NOT NULL,
+  handoff_version INTEGER NOT NULL,
+  evaluated_ms INTEGER NOT NULL,
+  eligible INTEGER NOT NULL,
+  assignment_id TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (handoff_id, member_id, handoff_version)
+);
+CREATE TABLE IF NOT EXISTS handoff_invitation (
+  invitation_id TEXT PRIMARY KEY,
+  handoff_id TEXT NOT NULL,
+  handoff_version INTEGER NOT NULL,
+  member_id TEXT NOT NULL,
+  assignment_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  request_id TEXT NOT NULL DEFAULT '',
+  response_note TEXT NOT NULL DEFAULT '',
+  invited_by_member_id TEXT NOT NULL,
+  invited_by_assignment_id TEXT NOT NULL,
+  created_ms INTEGER NOT NULL,
+  expires_ms INTEGER NOT NULL,
+  responded_ms INTEGER NOT NULL DEFAULT 0,
+  updated_ms INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_handoff_one_pending
+  ON handoff_invitation(handoff_id) WHERE status='pending';
+CREATE TABLE IF NOT EXISTS handoff_request (
+  request_id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  input_hash TEXT NOT NULL,
+  result_json TEXT NOT NULL,
+  created_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS handoff_event (
+  event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  handoff_id TEXT NOT NULL,
+  handoff_version INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  actor_member_id TEXT NOT NULL DEFAULT '',
+  actor_assignment_id TEXT NOT NULL DEFAULT '',
+  member_id TEXT NOT NULL DEFAULT '',
+  assignment_id TEXT NOT NULL DEFAULT '',
+  at_ms INTEGER NOT NULL,
+  detail_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS handoff_obligation (
+  obligation_id TEXT PRIMARY KEY,
+  handoff_id TEXT NOT NULL,
+  handoff_version INTEGER NOT NULL,
+  work_id TEXT NOT NULL,
+  work_version INTEGER NOT NULL,
+  slot_id TEXT NOT NULL,
+  node_id TEXT NOT NULL,
+  member_id TEXT NOT NULL,
+  assignment_id TEXT NOT NULL,
+  config_id TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  intent_id TEXT NOT NULL DEFAULT '',
+  flow_id TEXT NOT NULL DEFAULT '',
+  created_ms INTEGER NOT NULL,
+  updated_ms INTEGER NOT NULL,
+  UNIQUE (handoff_id, handoff_version)
+);
 CREATE INDEX IF NOT EXISTS idx_attempt_work ON attempt(work_id, work_version);
 CREATE INDEX IF NOT EXISTS idx_intent_work ON intent(work_id, work_version);
 )SQL";
@@ -782,53 +882,75 @@ std::string AppStore::departMember(const std::string& memberId, int64_t nowMs,
         + ",\"departed_ms\":" + std::to_string(nowMs) + "}");
 }
 
-std::string AppStore::checkAuthorization(const std::string& memberId,
-                                         const std::string& assignmentId,
-                                         const std::string& action,
-                                         int64_t nowMs)
+std::string AuthorizationResult::toJson() const
 {
+    return "{\"ok\":" + std::string(ok ? "true" : "false")
+        + ",\"reason\":" + q(reason)
+        + ",\"member_id\":" + q(memberId)
+        + ",\"assignment_id\":" + q(assignmentId)
+        + ",\"position_id\":" + q(positionId)
+        + ",\"subject_member_id\":" + q(subjectMemberId) + "}";
+}
+
+AuthorizationResult AppStore::authorize(const std::string& memberId,
+                                       const std::string& assignmentId,
+                                       const std::string& action,
+                                       int64_t nowMs) const
+{
+    AuthorizationResult result;
+    result.memberId = memberId;
+    result.assignmentId = assignmentId;
     Stmt member;
     if (!prepare(db_, "SELECT departed_ms FROM member WHERE id=?", member)) {
-        return "{\"ok\":false,\"reason\":\"db_error\"}";
+        result.reason = "db_error";
+        return result;
     }
     bindText(member.get(), 1, memberId);
-    if (sqlite3_step(member.get()) != SQLITE_ROW)
-        return "{\"ok\":false,\"reason\":\"member_not_found\",\"member_id\":" + q(memberId) + "}";
+    if (sqlite3_step(member.get()) != SQLITE_ROW) {
+        result.reason = "member_not_found";
+        return result;
+    }
     const int64_t departedMs = colInt64(member.get(), 0);
     member = Stmt();
 
     Stmt stmt;
-    if (!prepare(db_, "SELECT member_id,position_id,start_ms,end_ms,state,permissions,reason FROM assignment WHERE id=?", stmt)) {
-        return "{\"ok\":false,\"reason\":\"db_error\"}";
+    if (!prepare(db_, "SELECT member_id,position_id,start_ms,end_ms,state,permissions FROM assignment WHERE id=?", stmt)) {
+        result.reason = "db_error";
+        return result;
     }
     bindText(stmt.get(), 1, assignmentId);
     if (sqlite3_step(stmt.get()) != SQLITE_ROW) {
-        return "{\"ok\":false,\"reason\":\"assignment_not_found\",\"assignment_id\":" + q(assignmentId) + "}";
+        result.reason = "assignment_not_found";
+        return result;
     }
     const std::string subject = colText(stmt.get(), 0);
-    const std::string position = colText(stmt.get(), 1);
+    result.subjectMemberId = subject;
+    result.positionId = colText(stmt.get(), 1);
     const int64_t startMs = colInt64(stmt.get(), 2);
     const int64_t endMs = colInt64(stmt.get(), 3);
     const std::string state = colText(stmt.get(), 4);
     const std::string permissions = colText(stmt.get(), 5);
 
-    auto deny = [&](const std::string& reason) {
-        return "{\"ok\":false,\"reason\":" + q(reason)
-            + ",\"member_id\":" + q(memberId)
-            + ",\"assignment_id\":" + q(assignmentId)
-            + ",\"position_id\":" + q(position)
-            + ",\"subject_member_id\":" + q(subject) + "}";
-    };
-    if (subject != memberId)
-        return deny("member_assignment_mismatch");
-    if (departedMs > 0 && nowMs >= departedMs)
-        return deny("member_departed");
-    if (state != "active")
-        return deny("assignment_" + state);
-    if (startMs > nowMs)
-        return deny("assignment_not_started");
-    if (endMs > 0 && nowMs >= endMs)
-        return deny("assignment_expired");
+    if (subject != memberId) {
+        result.reason = "member_assignment_mismatch";
+        return result;
+    }
+    if (departedMs > 0 && nowMs >= departedMs) {
+        result.reason = "member_departed";
+        return result;
+    }
+    if (state != "active") {
+        result.reason = "assignment_" + state;
+        return result;
+    }
+    if (startMs > nowMs) {
+        result.reason = "assignment_not_started";
+        return result;
+    }
+    if (endMs > 0 && nowMs >= endMs) {
+        result.reason = "assignment_expired";
+        return result;
+    }
     if (!action.empty()) {
         std::stringstream stream(permissions);
         std::string item;
@@ -839,14 +961,35 @@ std::string AppStore::checkAuthorization(const std::string& memberId,
                 break;
             }
         }
-        if (!allowed)
-            return deny("permission_denied");
+        if (!allowed) {
+            result.reason = "permission_denied";
+            return result;
+        }
     }
-    return "{\"ok\":true,\"member_id\":" + q(memberId)
-        + ",\"assignment_id\":" + q(assignmentId)
-        + ",\"position_id\":" + q(position)
-        + ",\"member_assignment_matches\":" + (subject == memberId ? "true" : "false")
-        + "}";
+    result.ok = true;
+    // Preserve the legacy successful reason field shape used by callers that
+    // still consume the JSON wrapper; typed callers use ok/reason directly.
+    result.reason = "ok";
+    return result;
+}
+
+std::string AppStore::checkAuthorization(const std::string& memberId,
+                                         const std::string& assignmentId,
+                                         const std::string& action,
+                                         int64_t nowMs)
+{
+    AuthorizationResult result = authorize(memberId, assignmentId, action, nowMs);
+    std::string json = "{\"ok\":" + std::string(result.ok ? "true" : "false");
+    if (!result.ok)
+        json += ",\"reason\":" + q(result.reason);
+    json += ",\"member_id\":" + q(result.memberId)
+        + ",\"assignment_id\":" + q(result.assignmentId)
+        + ",\"position_id\":" + q(result.positionId)
+        + ",\"subject_member_id\":" + q(result.subjectMemberId);
+    if (result.ok)
+        json += ",\"member_assignment_matches\":true";
+    json += "}";
+    return json;
 }
 
 std::string AppStore::assignmentStatus(const std::string& assignmentId,
@@ -883,10 +1026,10 @@ std::string AppStore::createWork(const std::string& workId,
         return errorJson("invalid_input_json");
     if (!exec("BEGIN IMMEDIATE"))
         return errorJson("transaction_failed", "cannot begin");
-    const std::string check = checkAuthorization(ownerMemberId, ownerAssignmentId, "own", nowMs);
-    if (check.find("\"ok\":true") == std::string::npos) {
+    const AuthorizationResult check = authorize(ownerMemberId, ownerAssignmentId, "own", nowMs);
+    if (!check.ok) {
         exec("ROLLBACK");
-        return "{\"ok\":false,\"reason\":\"owner_assignment_invalid\",\"check\":" + check + "}";
+        return "{\"ok\":false,\"reason\":\"owner_assignment_invalid\",\"check\":" + check.toJson() + "}";
     }
     Stmt stmt;
     if (!prepare(db_, "INSERT INTO work(id,kind,title,owner_member_id,owner_assignment_id,created_ms,current_version,adopted_version,adopted_decision_id) VALUES(?,?,?,?,?,?,1,0,'')",
@@ -1532,10 +1675,10 @@ std::string validateIntentForSend(sqlite3* db, AppStore& app,
                           node.nodeId, node.memberId, node.assignmentId,
                           "create a new work version for new material");
         }
-        const std::string check = app.checkAuthorization(
+        const AuthorizationResult check = app.authorize(
             node.memberId, node.assignmentId, actionForRole(node.role), nowMs);
-        if (check.find("\"ok\":true") == std::string::npos) {
-            const std::string reason = jsonReason(check);
+        if (!check.ok) {
+            const std::string reason = check.reason;
             std::string next = "owner " + ownerMember + "/" + ownerAssignment
                 + " reappoints or repairs the assignment; no substitute or relabel";
             if (reason == "assignment_expired")
@@ -1703,11 +1846,11 @@ std::string AppStore::prepareIntent(const std::string& workId, int version,
             action = "review";
         else if (item.role == "proposer")
             action = "propose";
-        const std::string check = checkAuthorization(item.memberId, item.assignmentId, action, nowMs);
-        if (check.find("\"ok\":true") == std::string::npos) {
+        const AuthorizationResult check = authorize(item.memberId, item.assignmentId, action, nowMs);
+        if (!check.ok) {
             return rollback("{\"ok\":false,\"reason\":\"node_assignment_invalid\","
                 "\"node_id\":" + q(nodeId) + ",\"assignment_reason\":"
-                + q(jsonReason(check)) + ",\"check\":" + check + "}");
+                + q(check.reason) + ",\"check\":" + check.toJson() + "}");
         }
         if (item.role == "reviewer" || item.role == "reviewer_proposer"
             || item.role == "proposer") {
@@ -2330,6 +2473,12 @@ std::string AppStore::syncIntent(const std::string& intentId,
             return rollback(errorJson("db_error", sqlite3_errmsg(db_)));
         ++contributionsUpserted;
     }
+    for (const auto& pending : pendingContributions) {
+        detail::handoffNoteContributionRecorded(
+            db_, intent.workId, intent.workVersion, pending.nodeId,
+            intent.intentId, intent.flowId, pending.memberId,
+            pending.assignmentId, nowMs);
+    }
 
     std::string newStatus = intent.status;
     if (flowStatus == "succeeded")
@@ -2360,6 +2509,144 @@ std::string AppStore::syncIntent(const std::string& intentId,
         + ",\"usage_complete\":" + (usage.complete ? "true" : "false")
         + ",\"missing_attempts\":" + std::to_string(usage.missingAttempts) + "}";
 }
+
+namespace {
+
+std::string canonicalJsonForCompare(const std::string& text)
+{
+    rapidjson::Document doc;
+    doc.Parse(text.c_str(), text.size());
+    if (doc.HasParseError() || !doc.IsObject())
+        return text;
+    std::string out;
+    auto writeValue = [&](auto&& self, const rapidjson::Value& value,
+                          std::string& target) -> void {
+        if (value.IsObject()) {
+            std::vector<std::string> keys;
+            for (auto it = value.MemberBegin(); it != value.MemberEnd(); ++it)
+                keys.emplace_back(it->name.GetString(), it->name.GetStringLength());
+            std::sort(keys.begin(), keys.end());
+            target += '{';
+            bool first = true;
+            for (const auto& key : keys) {
+                if (!first)
+                    target += ',';
+                first = false;
+                target += q(key) + ':';
+                auto it = value.FindMember(key.c_str());
+                self(self, it->value, target);
+            }
+            target += '}';
+        } else if (value.IsArray()) {
+            target += '[';
+            for (rapidjson::SizeType i = 0; i < value.Size(); ++i) {
+                if (i)
+                    target += ',';
+                self(self, value[i], target);
+            }
+            target += ']';
+        } else {
+            rapidjson::StringBuffer buffer;
+            rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+            value.Accept(writer);
+            target.append(buffer.GetString(), buffer.GetSize());
+        }
+    };
+    writeValue(writeValue, doc, out);
+    return out;
+}
+
+struct DualReviewCheck {
+    bool ok = true;
+    std::string reason;
+    std::string extraJson;
+};
+
+// Applies only when the work structurally requires at least two independent
+// reviewer nodes for adoption. Single-review and execution-only works keep
+// their existing rules.
+DualReviewCheck dualReviewCheck(sqlite3* db, const std::string& workId,
+                                int version,
+                                const std::vector<std::string>& contributionIds,
+                                const std::string& verdictJson)
+{
+    DualReviewCheck out;
+    std::vector<std::string> requiredNodes;
+    {
+        Stmt stmt;
+        if (!prepare(db, "SELECT node_id FROM work_node WHERE work_id=? AND required_for_adoption=1 AND role IN ('reviewer','reviewer_proposer') ORDER BY node_id", stmt))
+            return out;
+        bindText(stmt.get(), 1, workId);
+        while (sqlite3_step(stmt.get()) == SQLITE_ROW)
+            requiredNodes.push_back(colText(stmt.get(), 0));
+    }
+    if (requiredNodes.size() < 2)
+        return out;
+    struct Con {
+        std::string id, nodeId, memberId, assignmentId, judgment;
+        bool sealed = false;
+    };
+    std::vector<Con> contributions;
+    for (const auto& id : contributionIds) {
+        Stmt stmt;
+        if (!prepare(db, "SELECT contribution_id,node_id,member_id,assignment_id,sealed,judgment_json FROM contribution WHERE contribution_id=? AND work_id=? AND work_version=?", stmt))
+            continue;
+        bindText(stmt.get(), 1, id);
+        bindText(stmt.get(), 2, workId);
+        bindInt64(stmt.get(), 3, version);
+        if (sqlite3_step(stmt.get()) != SQLITE_ROW)
+            continue;
+        Con c;
+        c.id = colText(stmt.get(), 0);
+        c.nodeId = colText(stmt.get(), 1);
+        c.memberId = colText(stmt.get(), 2);
+        c.assignmentId = colText(stmt.get(), 3);
+        c.sealed = colInt64(stmt.get(), 4) != 0;
+        c.judgment = colText(stmt.get(), 5);
+        contributions.push_back(std::move(c));
+    }
+    std::map<std::string, std::vector<const Con*>> byNode;
+    for (const auto& c : contributions)
+        byNode[c.nodeId].push_back(&c);
+    std::set<std::string> members;
+    std::string canonicalJudgment;
+    for (const auto& nodeId : requiredNodes) {
+        auto found = byNode.find(nodeId);
+        if (found == byNode.end() || found->second.empty()) {
+            out.ok = false;
+            out.reason = "dual_review_contribution_missing";
+            out.extraJson = "\"missing_node_id\":" + q(nodeId);
+            return out;
+        }
+        const Con* chosen = found->second.front();
+        members.insert(chosen->memberId);
+        const std::string canonical = canonicalJsonForCompare(chosen->judgment);
+        if (canonicalJudgment.empty())
+            canonicalJudgment = canonical;
+        else if (canonical != canonicalJudgment) {
+            out.ok = false;
+            out.reason = "dual_review_opinions_differ";
+            out.extraJson = "\"node_id\":" + q(nodeId);
+            return out;
+        }
+    }
+    if (members.size() < requiredNodes.size()) {
+        out.ok = false;
+        out.reason = "dual_review_same_member";
+        out.extraJson = "\"distinct_members\":" + std::to_string(members.size())
+            + ",\"required_reviewers\":" + std::to_string(requiredNodes.size());
+        return out;
+    }
+    if (canonicalJsonForCompare(verdictJson) != canonicalJudgment) {
+        out.ok = false;
+        out.reason = "verdict_evidence_mismatch";
+        out.extraJson = "\"required_nodes\":" + std::to_string(requiredNodes.size());
+        return out;
+    }
+    return out;
+}
+
+} // namespace
 
 std::string AppStore::sealDecision(const std::string& workId, int version,
                                    const std::string& decisionId,
@@ -2396,10 +2683,10 @@ std::string AppStore::sealDecision(const std::string& workId, int version,
     if (versionState == "superseded")
         return rollback(errorJson("stale_work_version"));
 
-    const std::string auth = checkAuthorization(proposerMemberId, proposerAssignmentId, "propose", nowMs);
-    if (auth.find("\"ok\":true") == std::string::npos) {
+    const AuthorizationResult auth = authorize(proposerMemberId, proposerAssignmentId, "propose", nowMs);
+    if (!auth.ok) {
         return rollback("{\"ok\":false,\"reason\":\"proposer_assignment_invalid\","
-            "\"assignment_reason\":" + q(jsonReason(auth)) + ",\"check\":" + auth + "}");
+            "\"assignment_reason\":" + q(auth.reason) + ",\"check\":" + auth.toJson() + "}");
     }
 
     Stmt nodeStmt;
@@ -2460,6 +2747,20 @@ std::string AppStore::sealDecision(const std::string& workId, int version,
         sqlite3_step(mark.get());
     }
 
+    const detail::HandoffSealCheck sealCheck = detail::handoffCheckSeal(
+        *this, db_, workId, version, contributionIds, nowMs);
+    if (sealCheck.handled) {
+        if (sealCheck.commit) {
+            if (!exec("COMMIT")) {
+                const std::string message = sqlite3_errmsg(db_);
+                exec("ROLLBACK");
+                return errorJson("commit_failed", message);
+            }
+            return sealCheck.resultJson;
+        }
+        return rollback(sealCheck.resultJson);
+    }
+
     std::string selectedJson = listJson(contributionIds);
     std::string effectiveVerdict = verdictJson;
     if (effectiveVerdict.empty()) {
@@ -2469,6 +2770,12 @@ std::string AppStore::sealDecision(const std::string& workId, int version,
             if (sqlite3_step(first.get()) == SQLITE_ROW)
                 effectiveVerdict = colText(first.get(), 0);
         }
+    }
+    const DualReviewCheck dual = dualReviewCheck(db_, workId, version,
+                                                  contributionIds, effectiveVerdict);
+    if (!dual.ok) {
+        return rollback("{\"ok\":false,\"reason\":" + q(dual.reason)
+            + (dual.extraJson.empty() ? "" : "," + dual.extraJson) + "}");
     }
     Stmt insert;
     if (!prepare(db_, "INSERT INTO decision(decision_id,work_id,work_version,proposer_member_id,proposer_assignment_id,verdict_json,contributions_json,sealed,status,created_ms) VALUES(?,?,?,?,?,?,?,1,'candidate',?)",
@@ -2620,11 +2927,10 @@ std::string AppStore::adopt(const std::string& requestId,
         return recordAndReject("stale_work_version",
             "\"work_current_version\":" + std::to_string(currentVersion));
 
-    const std::string actorCheck = checkAuthorization(actorMemberId, actorAssignmentId, "adopt", nowMs);
-    if (actorCheck.find("\"ok\":true") == std::string::npos) {
-        const std::string reason = jsonReason(actorCheck);
+    const AuthorizationResult actorCheck = authorize(actorMemberId, actorAssignmentId, "adopt", nowMs);
+    if (!actorCheck.ok) {
         return recordAndReject("actor_assignment_invalid",
-            "\"actor_reason\":" + q(reason) + ",\"check\":" + actorCheck);
+            "\"actor_reason\":" + q(actorCheck.reason) + ",\"check\":" + actorCheck.toJson());
     }
 
     Stmt participation;
@@ -2682,6 +2988,16 @@ std::string AppStore::adopt(const std::string& requestId,
     if (contributionIds.empty())
         return recordAndReject("decision_not_ready", "");
 
+    const detail::HandoffAdoptionCheck handoffCheck = detail::handoffCheckAdoption(
+        *this, db_, workId, expectedVersion, contributionIds, nowMs);
+    if (!handoffCheck.ok)
+        return recordAndReject(handoffCheck.reason, handoffCheck.extraJson,
+                               handoffCheck.status);
+    const DualReviewCheck dual = dualReviewCheck(db_, workId, expectedVersion,
+                                                 contributionIds, verdict);
+    if (!dual.ok)
+        return recordAndReject(dual.reason, dual.extraJson, "rejected");
+
     // Required nodes must all be represented by sealed contributions.
     Stmt required;
     if (!prepare(db_, "SELECT node_id,required_for_adoption,member_id,assignment_id,role FROM work_node WHERE work_id=? ORDER BY node_id",
@@ -2720,9 +3036,9 @@ std::string AppStore::adopt(const std::string& requestId,
             action = "review";
         else if (role == "proposer")
             action = "propose";
-        const std::string check = checkAuthorization(memberId, assignmentId, action, nowMs);
-        if (check.find("\"ok\":true") == std::string::npos) {
-            const std::string blockerReason = jsonReason(check);
+        const AuthorizationResult check = authorize(memberId, assignmentId, action, nowMs);
+        if (!check.ok) {
+            const std::string blockerReason = check.reason;
             Stmt pos;
             std::string positionId;
             if (prepare(db_, "SELECT position_id FROM assignment WHERE id=?", pos)) {
@@ -2875,6 +3191,8 @@ std::string AppStore::adopt(const std::string& requestId,
         bindInt64(updateWork.get(), 2, expectedVersion);
         sqlite3_step(updateWork.get());
     }
+    detail::handoffMarkFulfilled(db_, workId, expectedVersion, decisionId,
+                                 requestId, nowMs);
     if (!exec("COMMIT")) {
         const std::string message = sqlite3_errmsg(db_);
         exec("ROLLBACK");
@@ -3165,6 +3483,7 @@ std::string AppStore::queryWork(const std::string& workId) const
         }
     }
     out += "],\"blocker\":" + blockerJson(db, workId);
+    out += "," + detail::handoffWorkJson(db, workId);
     out += ",\"ledger\":" + queryLedger(workId);
     out += "}}";
     return out;
@@ -3224,336 +3543,6 @@ std::string AppStore::getAttempt(const std::string& jobId,
         + ",\"first_synced_ms\":" + std::to_string(colInt64(stmt.get(), 23)) + "}";
 }
 
-
-std::string AppStore::queryLedger(const std::string& workId) const
-{
-    sqlite3* db = db_;
-    Stmt stmt;
-    if (!prepare(db, "SELECT job_id,lease_id,work_version,node_id,role,member_id,assignment_id,config_id,flow_id,runner_id,runtime,observed_model,state,decision,usage_status,usage_source,usage_event_id,usage_unit,usage_measure,usage_total,usage_known,usage_conflict_count,usage_currency,first_synced_ms FROM attempt WHERE work_id=? ORDER BY work_version,node_id,first_synced_ms,job_id,lease_id", stmt))
-        return errorJson("db_error");
-    bindText(stmt.get(), 1, workId);
-
-    struct UsageAgg {
-        std::string model, unit, measure, currency;
-        int64_t total = 0;
-        int attempts = 0;
-    };
-    struct Aggregate {
-        std::string memberId, assignmentId, configId;
-        std::set<std::string> runners;
-        std::map<std::string, UsageAgg> groups;
-        int attempts = 0;
-        int knownAttempts = 0;
-        int reportedAttempts = 0;
-        int missing = 0;
-        int unreadable = 0;
-        int unknownMeasure = 0;
-        int measured = 0;
-        int estimated = 0;
-        int partial = 0;
-        int conflicts = 0;
-        int64_t failedKnownTotal = 0;
-        std::vector<std::string> attemptJson;
-        std::vector<std::string> missingJson;
-    };
-    std::map<std::string, Aggregate> members;
-    Aggregate workAgg;
-    std::set<std::string> flows;
-    std::set<std::string> versions;
-    int duplicateExecutions = 0;
-    std::map<std::pair<std::string, std::string>, int> acceptedPerFlowNode;
-
-    auto addKnown = [](Aggregate& agg, const std::string& model,
-                       const std::string& unit, const std::string& measure,
-                       const std::string& currency, int64_t total,
-                       const std::string& memberId, const std::string& assignmentId,
-                       const std::string& configId) {
-        const std::string key = model + "\x1f" + unit + "\x1f" + measure
-            + "\x1f" + currency;
-        UsageAgg& group = agg.groups[key];
-        group.model = model;
-        group.unit = unit;
-        group.measure = measure;
-        group.currency = currency;
-        group.total += total;
-        group.attempts += 1;
-        agg.memberId = memberId;
-        agg.assignmentId = assignmentId;
-        agg.configId = configId;
-    };
-
-    while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
-        const std::string jobId = colText(stmt.get(), 0);
-        const std::string leaseId = colText(stmt.get(), 1);
-        const int version = static_cast<int>(colInt64(stmt.get(), 2));
-        const std::string nodeId = colText(stmt.get(), 3);
-        const std::string role = colText(stmt.get(), 4);
-        const std::string memberId = colText(stmt.get(), 5);
-        const std::string assignmentId = colText(stmt.get(), 6);
-        const std::string configId = colText(stmt.get(), 7);
-        const std::string flowId = colText(stmt.get(), 8);
-        const std::string runnerId = colText(stmt.get(), 9);
-        const std::string runtime = colText(stmt.get(), 10);
-        const std::string model = colText(stmt.get(), 11);
-        const std::string state = colText(stmt.get(), 12);
-        const std::string decision = colText(stmt.get(), 13);
-        const std::string usageStatus = colText(stmt.get(), 14);
-        const std::string source = colText(stmt.get(), 15);
-        const std::string eventId = colText(stmt.get(), 16);
-        const std::string unit = colText(stmt.get(), 17);
-        const std::string measure = colText(stmt.get(), 18);
-        const bool known = !colNull(stmt.get(), 19) && colInt64(stmt.get(), 20) != 0;
-        const int64_t total = known ? colInt64(stmt.get(), 19) : 0;
-        const int conflicts = static_cast<int>(colInt64(stmt.get(), 21));
-        const std::string currency = colText(stmt.get(), 22);
-        const int64_t synced = colInt64(stmt.get(), 23);
-        const bool reported = usageStatus == "reported"
-            || usageStatus == "recorded" || usageStatus == "unknown";
-
-        if (decision == "accepted") {
-            const auto versionNode = std::make_pair(std::to_string(version), nodeId);
-            if (++acceptedPerFlowNode[versionNode] > 1)
-                ++duplicateExecutions;
-        }
-
-        const std::string key = memberId + "\x1f" + assignmentId + "\x1f" + configId;
-        Aggregate& agg = members[key];
-        agg.memberId = memberId;
-        agg.assignmentId = assignmentId;
-        agg.configId = configId;
-        agg.runners.insert(runnerId);
-        ++agg.attempts;
-        ++workAgg.attempts;
-        if (!flowId.empty())
-            flows.insert(flowId);
-        versions.insert(std::to_string(version));
-        workAgg.runners.insert(runnerId);
-
-        auto countAttempt = [&](Aggregate& target) {
-            if (reported)
-                ++target.reportedAttempts;
-            if (usageStatus == "unreadable")
-                ++target.unreadable;
-            else if (usageStatus == "unknown"
-                     || (reported && measure == "unknown"))
-                ++target.unknownMeasure;
-            else if (usageStatus == "missing")
-                ++target.missing;
-            else if (!known)
-                ++target.missing;
-            if (reported) {
-                if (measure == "measured")
-                    ++target.measured;
-                else if (measure == "estimated")
-                    ++target.estimated;
-                else if (measure == "partial")
-                    ++target.partial;
-            }
-            target.conflicts += conflicts;
-        };
-        countAttempt(agg);
-        countAttempt(workAgg);
-
-        if (known) {
-            ++agg.knownAttempts;
-            ++workAgg.knownAttempts;
-            addKnown(agg, model, unit, measure, currency, total, memberId,
-                     assignmentId, configId);
-            addKnown(workAgg, model, unit, measure, currency, total, memberId,
-                     assignmentId, configId);
-            if (decision != "accepted") {
-                agg.failedKnownTotal += total;
-                workAgg.failedKnownTotal += total;
-            }
-        }
-
-        const bool needsReview = conflicts > 0 || usageStatus == "unreadable";
-        const bool usageComplete = known && conflicts == 0 && reported
-            && measure == "measured";
-        const std::string attemptEntry = "{\"job_id\":" + q(jobId)
-            + ",\"lease_id\":" + q(leaseId)
-            + ",\"version\":" + std::to_string(version)
-            + ",\"node_id\":" + q(nodeId)
-            + ",\"role\":" + q(role)
-            + ",\"member_id\":" + q(memberId)
-            + ",\"assignment_id\":" + q(assignmentId)
-            + ",\"config_id\":" + q(configId)
-            + ",\"flow_id\":" + q(flowId)
-            + ",\"runner_id\":" + q(runnerId)
-            + ",\"runtime\":" + q(runtime)
-            + ",\"model\":" + q(model)
-            + ",\"state\":" + q(state)
-            + ",\"decision\":" + q(decision)
-            + ",\"usage_status\":" + q(usageStatus)
-            + ",\"usage_source\":" + q(source)
-            + ",\"usage_event_id\":" + q(eventId)
-            + ",\"usage_unit\":" + q(unit)
-            + ",\"usage_measure\":" + q(measure)
-            + ",\"usage_total\":" + (known ? std::to_string(total) : "null")
-            + ",\"usage_known\":" + (known ? "true" : "false")
-            + ",\"usage_currency\":" + q(currency)
-            + ",\"usage_conflict_count\":" + std::to_string(conflicts)
-            + ",\"needs_review\":" + (needsReview ? "true" : "false")
-            + ",\"usage_complete\":" + (usageComplete ? "true" : "false")
-            + ",\"first_synced_ms\":" + std::to_string(synced) + "}";
-        agg.attemptJson.push_back(attemptEntry);
-        workAgg.attemptJson.push_back(attemptEntry);
-        if (!known) {
-            agg.missingJson.push_back("{\"job_id\":" + q(jobId)
-                + ",\"lease_id\":" + q(leaseId)
-                + ",\"node_id\":" + q(nodeId)
-                + ",\"member_id\":" + q(memberId)
-                + ",\"assignment_id\":" + q(assignmentId)
-                + ",\"config_id\":" + q(configId)
-                + ",\"runner_id\":" + q(runnerId)
-                + ",\"usage_status\":" + q(usageStatus)
-                + ",\"decision\":" + q(decision) + "}");
-        }
-    }
-    Stmt intentsCount;
-    int intentCount = 0;
-    int64_t recoveryCount = 0;
-    if (prepare(db, "SELECT COUNT(*),COALESCE(SUM(recoveries),0) FROM intent WHERE work_id=?", intentsCount)) {
-        bindText(intentsCount.get(), 1, workId);
-        if (sqlite3_step(intentsCount.get()) == SQLITE_ROW) {
-            intentCount = static_cast<int>(colInt64(intentsCount.get(), 0));
-            recoveryCount = colInt64(intentsCount.get(), 1);
-        }
-    }
-
-    auto totalsJson = [](const Aggregate& agg) {
-        std::string out = "[";
-        bool first = true;
-        for (const auto& entry : agg.groups) {
-            const UsageAgg& usage = entry.second;
-            if (!first)
-                out += ',';
-            first = false;
-            out += "{\"model\":" + q(usage.model)
-                + ",\"unit\":" + q(usage.unit)
-                + ",\"measure\":" + q(usage.measure)
-                + ",\"currency\":" + q(usage.currency)
-                + ",\"total\":" + std::to_string(usage.total)
-                + ",\"attempts\":" + std::to_string(usage.attempts) + "}";
-        }
-        return out + "]";
-    };
-    auto comparableOf = [](const Aggregate& agg) {
-        return agg.groups.size() <= 1;
-    };
-    auto hasKnownTotalOf = [&](const Aggregate& agg) {
-        return comparableOf(agg) && agg.groups.size() == 1 && agg.knownAttempts > 0;
-    };
-    auto knownTotalStr = [&](const Aggregate& agg) {
-        if (!hasKnownTotalOf(agg))
-            return std::string("null");
-        return std::to_string(agg.groups.begin()->second.total);
-    };
-    auto completeOf = [](const Aggregate& agg) {
-        return agg.attempts > 0 && agg.missing == 0 && agg.unreadable == 0
-            && agg.unknownMeasure == 0 && agg.estimated == 0 && agg.partial == 0
-            && agg.conflicts == 0 && agg.knownAttempts == agg.attempts;
-    };
-    auto statusOf = [&](const Aggregate& agg) {
-        const bool complete = completeOf(agg);
-        if (complete)
-            return std::string("complete");
-        if (agg.conflicts > 0)
-            return std::string("conflict");
-        if (agg.unreadable > 0)
-            return std::string("needs_review");
-        return std::string("incomplete");
-    };
-    auto usageStatusOf = [&](const Aggregate& agg) {
-        if (agg.attempts == 0)
-            return std::string("no_attempts");
-        if (agg.conflicts > 0 || agg.unreadable > 0)
-            return std::string("needs_review");
-        if (agg.reportedAttempts == 0)
-            return std::string("unavailable");
-        if (completeOf(agg))
-            return std::string("complete");
-        return std::string("partial");
-    };
-    auto currencyLabelOf = [](const Aggregate& agg) {
-        if (agg.groups.empty())
-            return std::string("unknown");
-        const std::string first = agg.groups.begin()->second.currency;
-        for (const auto& entry : agg.groups) {
-            if (entry.second.currency != first)
-                return std::string("mixed");
-        }
-        return first;
-    };
-    auto mainFields = [&](const Aggregate& agg) {
-        return ",\"attempt_count\":" + std::to_string(agg.attempts)
-            + ",\"known_attempts\":" + std::to_string(agg.knownAttempts)
-            + ",\"reported_attempts\":" + std::to_string(agg.reportedAttempts)
-            + ",\"measured_attempts\":" + std::to_string(agg.measured)
-            + ",\"estimated_attempts\":" + std::to_string(agg.estimated)
-            + ",\"partial_attempts\":" + std::to_string(agg.partial)
-            + ",\"missing_attempts\":" + std::to_string(agg.missing)
-            + ",\"unreadable_attempts\":" + std::to_string(agg.unreadable)
-            + ",\"unknown_measure_attempts\":" + std::to_string(agg.unknownMeasure)
-            + ",\"conflict_count\":" + std::to_string(agg.conflicts)
-            + ",\"comparable\":" + (comparableOf(agg) ? "true" : "false")
-            + ",\"has_known_total\":" + (hasKnownTotalOf(agg) ? "true" : "false")
-            + ",\"known_total\":" + knownTotalStr(agg)
-            + ",\"complete\":" + (completeOf(agg) ? "true" : "false")
-            + ",\"needs_review\":" + ((agg.conflicts > 0 || agg.unreadable > 0) ? "true" : "false")
-            + ",\"status\":" + q(statusOf(agg))
-            + ",\"usage_status\":" + q(usageStatusOf(agg))
-            + ",\"currency\":" + q(currencyLabelOf(agg))
-            + ",\"totals\":" + totalsJson(agg);
-    };
-
-    std::string out = "{\"ok\":true,\"work_id\":" + q(workId)
-        + ",\"attempt_count\":" + std::to_string(workAgg.attempts)
-        + ",\"flow_count\":" + std::to_string(flows.size())
-        + ",\"intent_count\":" + std::to_string(intentCount)
-        + ",\"recovery_count\":" + std::to_string(recoveryCount)
-        + ",\"duplicate_executions\":" + std::to_string(duplicateExecutions)
-        + ",\"failed_known_total\":" + std::to_string(workAgg.failedKnownTotal)
-        + mainFields(workAgg)
-        + ",\"version_keys\":" + listJson(std::vector<std::string>(versions.begin(), versions.end()))
-        + ",\"members\":[";
-    bool firstMember = true;
-    for (const auto& entry : members) {
-        const Aggregate& agg = entry.second;
-        if (!firstMember)
-            out += ',';
-        firstMember = false;
-        out += "{\"member_id\":" + q(agg.memberId)
-            + ",\"assignment_id\":" + q(agg.assignmentId)
-            + ",\"config_id\":" + q(agg.configId)
-            + ",\"runner_ids\":" + listJson(std::vector<std::string>(agg.runners.begin(), agg.runners.end()))
-            + ",\"attempts\":" + std::to_string(agg.attempts)
-            + ",\"failed_known_total\":" + std::to_string(agg.failedKnownTotal)
-            + mainFields(agg)
-            + ",\"usage\":" + totalsJson(agg)
-            + ",\"missing\":[";
-        for (std::size_t i = 0; i < agg.missingJson.size(); ++i) {
-            if (i)
-                out += ',';
-            out += agg.missingJson[i];
-        }
-        out += "],\"attempt_details\":[";
-        for (std::size_t i = 0; i < agg.attemptJson.size(); ++i) {
-            if (i)
-                out += ',';
-            out += agg.attemptJson[i];
-        }
-        out += "]}";
-    }
-    out += "],\"attempts\":[";
-    for (std::size_t i = 0; i < workAgg.attemptJson.size(); ++i) {
-        if (i)
-            out += ',';
-        out += workAgg.attemptJson[i];
-    }
-    out += "]}";
-    return out;
-}
 
 std::string AppStore::listIncomplete() const
 {
@@ -3723,7 +3712,8 @@ std::string AppStore::listIncomplete() const
                 out += ',';
             out += waitingNodes[i];
         }
-        out += "],\"blocker\":" + blocker + "}";
+        out += "],\"blocker\":" + blocker + ","
+            + detail::handoffIncompleteJson(db, workId, currentVersion) + "}";
     }
     out += "]}";
     return out;

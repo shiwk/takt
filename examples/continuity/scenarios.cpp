@@ -15,6 +15,7 @@ std::string runResume(ContinuityEnv& env, AppStore& app, const std::string& self
 std::string runDependency(ContinuityEnv& env, AppStore& app, int64_t baseNow);
 std::string runMatrix(ContinuityEnv& env, AppStore& app, int64_t baseNow);
 std::string runRevocation(ContinuityEnv& env, AppStore& app, int64_t baseNow);
+std::string runHandoff(ContinuityEnv& env, AppStore& app, const std::string& selfPath);
 
 std::string runScenarioImpl(const std::string& scenario, ContinuityEnv& env,
                             AppStore& app, const std::string& selfPath)
@@ -30,6 +31,8 @@ std::string runScenarioImpl(const std::string& scenario, ContinuityEnv& env,
         return runMatrix(env, app, baseNow);
     if (scenario == "revocation")
         return runRevocation(env, app, baseNow);
+    if (scenario == "handoff")
+        return runHandoff(env, app, selfPath);
     throw std::invalid_argument("unknown scenario: " + scenario);
 }
 
