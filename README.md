@@ -116,10 +116,13 @@ runtime. A Capsule worker must read the job JSON from stdin and write the
 agent output JSON to stdout; Capsule stores that output as
 `jobs/<job-id>/<lease-id>/result.json`.
 
-The Capsule repository ships `adapters/claude_code/claude_worker.py` as a real
-Claude Code harness worker. It uses the operator's existing Claude Code
-login/token plan and never reads credentials. Test the protocol without a
-billable model call with `CAPSULE_CLAUDE_DRY_RUN=1`.
+The Capsule repository ships `adapters/claude_code/claude_worker.py` as the
+original Claude Code harness worker and `claude_experiment_worker.py` as the
+R8 hardened experiment worker (`--model`, `--max-turns`, no tools, no
+fallback, trusted usage sidecar). Both use the operator's existing login/token
+plan and never read credentials. Trusted sidecar collection is off by default
+and requires the explicit runner switch `--capsule-trusted-metering`; test the
+protocol without a billable model call with `CAPSULE_CLAUDE_DRY_RUN=1`.
 
 Capsule also provides a Docker container sandbox:
 
@@ -154,7 +157,9 @@ changing the adopted business result. Disable runner reporting with
 the attempt denominator remains and usage is reported unavailable.
 
 The offline E01/E02 accounting drill uses the public SDK, controller, runner
-and Capsule adapter:
+and Capsule adapter. The R8 controlled-execution/metering and single-event
+collaboration pilot live in `examples/e04/` (offline simulated CLI; see
+`examples/e04/README.md`):
 
 ```bash
 /tmp/takt-build/takt_usage_demo --scenario e01

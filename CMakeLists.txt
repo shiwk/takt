@@ -188,4 +188,19 @@ endif()
 
 if(TAKT_ENABLE_SQLITE AND TAKT_WITH_CAPSULE)
     add_subdirectory(examples/continuity)
+
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(TAKT_BUILD_TESTS AND Python3_Interpreter_FOUND)
+        add_test(
+            NAME takt_e04_tests
+            COMMAND ${CMAKE_COMMAND} -E env
+                "TAKT_R8_CONTROLLER=$<TARGET_FILE:takt_controller>"
+                "TAKT_R8_RUNNER=$<TARGET_FILE:takt_runner_app>"
+                "TAKT_CAPSULE_DIR=${TAKT_CAPSULE_DIR}"
+                "PYTHONDONTWRITEBYTECODE=1"
+                "${Python3_EXECUTABLE}" -m unittest discover
+                -s "${CMAKE_CURRENT_SOURCE_DIR}/examples/e04/tests"
+                -p "test_*.py" -v
+        )
+    endif()
 endif()

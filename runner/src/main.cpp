@@ -78,6 +78,8 @@ void printUsage()
         << "  --worker <path>            process worker executable (default next to\n"
         << "                             this binary as takt_job_worker)\n"
         << "  --capsule-worker <path>    stdin/stdout harness for capsule mode\n"
+        << "  --capsule-trusted-metering trust the selected capsule worker's\n"
+        << "                             versioned usage sidecar (default off)\n"
         << "  --capsule-arg <arg>        extra capsule worker argument (repeatable)\n"
         << "  --capsule-timeout <n>      capsule worker timeout seconds (default 300)\n"
         << "  --artifact-store <kind>    controller (default) or filesystem\n"
@@ -134,6 +136,7 @@ int main(int argc, char** argv)
     takt::runner::Runner::Config config;
     std::string workerPath;
     std::string capsuleWorker;
+    bool capsuleTrustedMetering = false;
     std::vector<std::string> capsuleArgs;
     int capsuleTimeout = 300;
     std::string capsuleArtifactDir = defaultCapsuleArtifactDir();
@@ -181,6 +184,8 @@ int main(int argc, char** argv)
                 workerPath = next("--worker");
             } else if (argument == "--capsule-worker") {
                 capsuleWorker = next("--capsule-worker");
+            } else if (argument == "--capsule-trusted-metering") {
+                capsuleTrustedMetering = true;
             } else if (argument == "--capsule-arg") {
                 capsuleArgs.push_back(next("--capsule-arg"));
             } else if (argument == "--capsule-timeout") {
@@ -337,7 +342,8 @@ int main(int argc, char** argv)
                 artifacts = filesystem;
             }
             runtime = std::make_shared<takt::runner::CapsuleRuntime>(
-                std::make_shared<capsule::sdk::ProcessAgentRuntime>(spec),
+                std::make_shared<capsule::sdk::ProcessAgentRuntime>(
+                    spec, capsuleTrustedMetering),
                 artifacts);
 #else
             throw std::invalid_argument(
