@@ -202,5 +202,15 @@ if(TAKT_ENABLE_SQLITE AND TAKT_WITH_CAPSULE)
                 -s "${CMAKE_CURRENT_SOURCE_DIR}/examples/e04/tests"
                 -p "test_*.py" -v
         )
+        add_test(
+            NAME takt_e05_tests
+            COMMAND ${CMAKE_COMMAND} -E env
+                "TAKT_R9_CONTROLLER=$<TARGET_FILE:takt_controller>"
+                "TAKT_R9_RUNNER=$<TARGET_FILE:takt_runner_app>"
+                "PYTHONDONTWRITEBYTECODE=1"
+                "${Python3_EXECUTABLE}" -m unittest discover
+                -s "${CMAKE_CURRENT_SOURCE_DIR}/examples/e05/tests"
+                -p "test_*.py" -v
+        )
     endif()
 endif()

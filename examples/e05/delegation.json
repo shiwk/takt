@@ -1,0 +1,14 @@
+{
+  "work_id": "R9-DM-2024-REV-1",
+  "as_of": "2025-04-26T12:00:00+08:00",
+  "mandate": "只核查指定事件。德马科技2024年度合并营业总收入同比增幅是否仍达到10%？若证据充分，更新内部跟踪标记。保留旧判断和依据，单列尚待核实的事项。",
+  "threshold_pct": "10",
+  "unit": "万元",
+  "prior": {"revision": 1, "judgment": "meets", "source": "O"},
+  "documents": [
+    {"id":"O","published_on":"2025-02-28","available_at":"2025-02-28T12:00:00+08:00","source":"2025-004","kind":"original","text":"2024年度合并营业总收入154217.17万元，2023年同期合并营业总收入138424.55万元。快报未经审计。"},
+    {"id":"C","published_on":"2025-04-26","available_at":"2025-04-26T11:00:00+08:00","source":"2025-005","kind":"correction","replaces":"O","text":"更正2024年度合并营业总收入为145741.63万元，上年同期数沿用，较原快报下调5.50%。营业利润同比增加20.40%。更正快报未经审计，后续以年报为准。"}
+  ],
+  "appointments": {"lead":"L01","analyst":"A01","reviewer":"V01"},
+  "budget": {"max_attempts":2}
+}
