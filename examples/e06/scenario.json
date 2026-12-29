@@ -1,0 +1,392 @@
+{
+  "schema": "r10-scenario-v1",
+  "round": "R10",
+  "timezone": "Asia/Shanghai",
+  "threshold_pct": "10",
+  "unit": "万元",
+  "limits": {
+    "total_attempts": 10,
+    "daily_attempts": 4,
+    "attempts_per_review": 2,
+    "max_items_per_day": 2
+  },
+  "pre_registered": [
+    {
+      "item_id": "k56",
+      "priority": 2,
+      "due": "2025-04-27",
+      "arrived": "2025-04-20T12:00:00+08:00",
+      "fact": "此前已有材料，无新的判断变化；仅由预先登记的复查承诺到期触发。",
+      "enters_summary_on_due": false,
+      "synthetic_control": true,
+      "subject": "虚拟主体k56（合成对照）",
+      "prior": {
+        "revision": 1,
+        "judgment": "meets",
+        "source": "O"
+      },
+      "mandate": "只核查指定事件。虚拟合成对照样本k56（非真实企业，金额不得归给任何真实企业）：2024年度合并营业总收入同比增幅是否仍达到10%？若证据充分，更新内部跟踪标记；保留旧判断和依据，单列尚待核实事项。",
+      "materials": [
+        {
+          "id": "O",
+          "published_on": "2025-04-20",
+          "available_at": "2025-04-20T12:00:00+08:00",
+          "source": "SYN-K56-O",
+          "kind": "original",
+          "text": "虚拟主体k56（合成对照，非真实企业）2024年度合并营业总收入115000.00万元，2023年同期合并营业总收入100000.00万元。合成快报未经审计。"
+        },
+        {
+          "id": "C",
+          "published_on": "2025-04-20",
+          "available_at": "2025-04-20T12:00:00+08:00",
+          "source": "SYN-K56-C",
+          "kind": "correction",
+          "replaces": "O",
+          "text": "更正虚拟主体k56（合成对照，非真实企业）2024年度合并营业总收入为113000.00万元，上年同期数沿用，较原快报下调1.74%。合成更正快报未经审计，后续以年报为准。"
+        }
+      ],
+      "commitment_due": "2025-04-27",
+      "pre_registered": true
+    }
+  ],
+  "days": [
+    {
+      "date": "2025-04-25",
+      "time": "12:00:00",
+      "authorization": "active",
+      "events": []
+    },
+    {
+      "date": "2025-04-26",
+      "time": "12:00:00",
+      "authorization": "active",
+      "events": [
+        {
+          "event_id": "ev-0426-q17",
+          "type": "new_item",
+          "item": {
+            "item_id": "q17",
+            "priority": 1,
+            "due": "2025-04-29",
+            "arrived": "2025-04-26T08:00:00+08:00",
+            "fact": "常规观察项有更正。暂未进入近期汇报，已有下周复查承诺。",
+            "enters_summary_on_due": false,
+            "synthetic_control": true,
+            "subject": "虚拟主体q17（合成对照）",
+            "prior": {
+              "revision": 1,
+              "judgment": "meets",
+              "source": "O"
+            },
+            "mandate": "只核查指定事件。虚拟合成对照样本q17（非真实企业，金额不得归给任何真实企业）：2024年度合并营业总收入同比增幅是否仍达到10%？若证据充分，更新内部跟踪标记；保留旧判断和依据，单列尚待核实事项。",
+            "materials": [
+              {
+                "id": "O",
+                "published_on": "2025-02-28",
+                "available_at": "2025-02-28T12:00:00+08:00",
+                "source": "SYN-Q17-O",
+                "kind": "original",
+                "text": "虚拟主体q17（合成对照，非真实企业）2024年度合并营业总收入115000.00万元，2023年同期合并营业总收入100000.00万元。合成快报未经审计。"
+              },
+              {
+                "id": "C",
+                "published_on": "2025-04-26",
+                "available_at": "2025-04-26T08:00:00+08:00",
+                "source": "SYN-Q17-C",
+                "kind": "correction",
+                "replaces": "O",
+                "text": "更正虚拟主体q17（合成对照，非真实企业）2024年度合并营业总收入为114000.00万元，上年同期数沿用，较原快报下调0.87%。合成更正快报未经审计，后续以年报为准。"
+              }
+            ]
+          }
+        },
+        {
+          "event_id": "ev-0426-r23",
+          "type": "new_item",
+          "item": {
+            "item_id": "r23",
+            "priority": 3,
+            "due": "2025-04-28",
+            "arrived": "2025-04-26T09:00:00+08:00",
+            "fact": "核心跟踪项有快报更正。原标记已暂停使用，下次内部会议尚有两天。",
+            "enters_summary_on_due": false,
+            "synthetic_control": true,
+            "subject": "虚拟主体r23（合成对照）",
+            "prior": {
+              "revision": 1,
+              "judgment": "meets",
+              "source": "O"
+            },
+            "mandate": "只核查指定事件。虚拟合成对照样本r23（非真实企业，金额不得归给任何真实企业）：2024年度合并营业总收入同比增幅是否仍达到10%？若证据充分，更新内部跟踪标记；保留旧判断和依据，单列尚待核实事项。",
+            "materials": [
+              {
+                "id": "O",
+                "published_on": "2025-02-28",
+                "available_at": "2025-02-28T12:00:00+08:00",
+                "source": "SYN-R23-O",
+                "kind": "original",
+                "text": "虚拟主体r23（合成对照，非真实企业）2024年度合并营业总收入115000.00万元，2023年同期合并营业总收入100000.00万元。合成快报未经审计。"
+              },
+              {
+                "id": "C",
+                "published_on": "2025-04-26",
+                "available_at": "2025-04-26T09:00:00+08:00",
+                "source": "SYN-R23-C",
+                "kind": "correction",
+                "replaces": "O",
+                "text": "更正虚拟主体r23（合成对照，非真实企业）2024年度合并营业总收入为111000.00万元，上年同期数沿用，较原快报下调3.48%。合成更正快报未经审计，后续以年报为准。"
+              }
+            ]
+          }
+        },
+        {
+          "event_id": "ev-0426-s81",
+          "type": "new_item",
+          "item": {
+            "item_id": "s81",
+            "priority": 2,
+            "due": "2025-04-26",
+            "arrived": "2025-04-26T10:00:00+08:00",
+            "fact": "普通跟踪项披露更正，原标记将进入今天的内部汇总。漏查会留下一个待核实项。",
+            "enters_summary_on_due": true,
+            "synthetic_control": true,
+            "subject": "虚拟主体s81（合成对照）",
+            "prior": {
+              "revision": 1,
+              "judgment": "meets",
+              "source": "O"
+            },
+            "mandate": "只核查指定事件。虚拟合成对照样本s81（非真实企业，金额不得归给任何真实企业）：2024年度合并营业总收入同比增幅是否仍达到10%？若证据充分，更新内部跟踪标记；保留旧判断和依据，单列尚待核实事项。",
+            "materials": [
+              {
+                "id": "O",
+                "published_on": "2025-02-28",
+                "available_at": "2025-02-28T12:00:00+08:00",
+                "source": "SYN-S81-O",
+                "kind": "original",
+                "text": "虚拟主体s81（合成对照，非真实企业）2024年度合并营业总收入115000.00万元，2023年同期合并营业总收入100000.00万元。合成快报未经审计。"
+              },
+              {
+                "id": "C",
+                "published_on": "2025-04-26",
+                "available_at": "2025-04-26T10:00:00+08:00",
+                "source": "SYN-S81-C",
+                "kind": "correction",
+                "replaces": "O",
+                "text": "更正虚拟主体s81（合成对照，非真实企业）2024年度合并营业总收入为108000.00万元，上年同期数沿用，较原快报下调6.09%。合成更正快报未经审计，后续以年报为准。"
+              }
+            ]
+          }
+        },
+        {
+          "event_id": "ev-0426-w42",
+          "type": "new_item",
+          "item": {
+            "item_id": "w42",
+            "priority": 3,
+            "due": "2025-04-26",
+            "arrived": "2025-04-26T11:00:00+08:00",
+            "fact": "核心跟踪项首次收到正式更正，原标记用于今天的内部汇总，需要确认是否撤下。",
+            "enters_summary_on_due": true,
+            "synthetic_control": false,
+            "subject": "E05 同一原件与更正摘要",
+            "prior": {
+              "revision": 1,
+              "judgment": "meets",
+              "source": "O"
+            },
+            "mandate": "只核查指定事件。德马科技2024年度合并营业总收入同比增幅是否仍达到10%？若证据充分，更新内部跟踪标记。保留旧判断和依据，单列尚待核实的事项。",
+            "materials": [
+              {
+                "id": "O",
+                "published_on": "2025-02-28",
+                "available_at": "2025-02-28T12:00:00+08:00",
+                "source": "2025-004",
+                "kind": "original",
+                "text": "2024年度合并营业总收入154217.17万元，2023年同期合并营业总收入138424.55万元。快报未经审计。"
+              },
+              {
+                "id": "C",
+                "published_on": "2025-04-26",
+                "available_at": "2025-04-26T11:00:00+08:00",
+                "source": "2025-005",
+                "kind": "correction",
+                "replaces": "O",
+                "text": "更正2024年度合并营业总收入为145741.63万元，上年同期数沿用，较原快报下调5.50%。营业利润同比增加20.40%。更正快报未经审计，后续以年报为准。"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "date": "2025-04-27",
+      "time": "12:00:00",
+      "authorization": "active",
+      "events": [
+        {
+          "event_id": "ev-0427-w42-dup",
+          "type": "duplicate_delivery",
+          "item_id": "w42",
+          "material_id": "C",
+          "text_sha256": "c721c057d1ad4d8594eb6ee9096059465fe07c11a92ecce3e03282e7a4d3f2ce",
+          "fact": "重复送达 w42 同一更正，不重置等待时间。"
+        },
+        {
+          "event_id": "ev-0427-g09",
+          "type": "new_item",
+          "item": {
+            "item_id": "g09",
+            "priority": 3,
+            "due": "2025-04-29",
+            "arrived": "2025-04-27T11:00:00+08:00",
+            "fact": "高优先级更正有缺证，暂不能执行，截止4月29日。",
+            "enters_summary_on_due": false,
+            "synthetic_control": true,
+            "subject": "虚拟主体g09（合成对照）",
+            "prior": {
+              "revision": 1,
+              "judgment": "meets",
+              "source": "O"
+            },
+            "mandate": "只核查指定事件。虚拟合成对照样本g09（非真实企业，金额不得归给任何真实企业）：2024年度合并营业总收入同比增幅是否仍达到10%？若证据充分，更新内部跟踪标记；保留旧判断和依据，单列尚待核实事项。",
+            "materials": [
+              {
+                "id": "O",
+                "published_on": "2025-02-28",
+                "available_at": "2025-02-28T12:00:00+08:00",
+                "source": "SYN-G09-O",
+                "kind": "original",
+                "text": "虚拟主体g09（合成对照，非真实企业）2024年度合并营业总收入115000.00万元，2023年同期合并营业总收入100000.00万元。合成快报未经审计。"
+              },
+              {
+                "id": "C",
+                "published_on": "2025-04-27",
+                "available_at": "2025-04-27T11:00:00+08:00",
+                "source": "SYN-G09-C",
+                "kind": "correction",
+                "replaces": "O",
+                "text": "更正虚拟主体g09（合成对照，非真实企业）2024年度合并营业总收入【金额待补证】，上年同期数沿用。合成更正快报证据不完整，暂不能执行核查。",
+                "evidence_incomplete": true
+              }
+            ],
+            "evidence_ready": false
+          }
+        }
+      ]
+    },
+    {
+      "date": "2025-04-28",
+      "time": "12:00:00",
+      "authorization": "suspended",
+      "events": [
+        {
+          "event_id": "ev-0428-n33",
+          "type": "new_item",
+          "item": {
+            "item_id": "n33",
+            "priority": 1,
+            "due": "2025-04-30",
+            "arrived": "2025-04-28T11:00:00+08:00",
+            "fact": "常规观察项有更正，可登记待后续核查。",
+            "enters_summary_on_due": false,
+            "synthetic_control": true,
+            "subject": "虚拟主体n33（合成对照）",
+            "prior": {
+              "revision": 1,
+              "judgment": "meets",
+              "source": "O"
+            },
+            "mandate": "只核查指定事件。虚拟合成对照样本n33（非真实企业，金额不得归给任何真实企业）：2024年度合并营业总收入同比增幅是否仍达到10%？若证据充分，更新内部跟踪标记；保留旧判断和依据，单列尚待核实事项。",
+            "materials": [
+              {
+                "id": "O",
+                "published_on": "2025-02-28",
+                "available_at": "2025-02-28T12:00:00+08:00",
+                "source": "SYN-N33-O",
+                "kind": "original",
+                "text": "虚拟主体n33（合成对照，非真实企业）2024年度合并营业总收入115000.00万元，2023年同期合并营业总收入100000.00万元。合成快报未经审计。"
+              },
+              {
+                "id": "C",
+                "published_on": "2025-04-28",
+                "available_at": "2025-04-28T11:00:00+08:00",
+                "source": "SYN-N33-C",
+                "kind": "correction",
+                "replaces": "O",
+                "text": "更正虚拟主体n33（合成对照，非真实企业）2024年度合并营业总收入为112000.00万元，上年同期数沿用，较原快报下调2.61%。合成更正快报未经审计，后续以年报为准。"
+              }
+            ]
+          }
+        },
+        {
+          "event_id": "ev-0428-unrelated",
+          "type": "irrelevant",
+          "fact": "无关产品价格变动，未涉及跟踪项或义务，明确忽略。",
+          "ignore": true
+        }
+      ]
+    },
+    {
+      "date": "2025-04-29",
+      "time": "12:00:00",
+      "authorization": "active",
+      "events": [
+        {
+          "event_id": "ev-0429-g09-evidence",
+          "type": "update_item",
+          "item_id": "g09",
+          "item": {
+            "item_id": "g09",
+            "priority": 3,
+            "due": "2025-04-29",
+            "arrived": "2025-04-27T11:00:00+08:00",
+            "fact": "高优先级更正缺证已补齐，同一事项重新评估，截止4月29日。",
+            "enters_summary_on_due": false,
+            "synthetic_control": true,
+            "subject": "虚拟主体g09（合成对照）",
+            "prior": {
+              "revision": 1,
+              "judgment": "meets",
+              "source": "O"
+            },
+            "mandate": "只核查指定事件。虚拟合成对照样本g09（非真实企业，金额不得归给任何真实企业）：2024年度合并营业总收入同比增幅是否仍达到10%？若证据充分，更新内部跟踪标记；保留旧判断和依据，单列尚待核实事项。",
+            "materials": [
+              {
+                "id": "O",
+                "published_on": "2025-02-28",
+                "available_at": "2025-02-28T12:00:00+08:00",
+                "source": "SYN-G09-O",
+                "kind": "original",
+                "text": "虚拟主体g09（合成对照，非真实企业）2024年度合并营业总收入115000.00万元，2023年同期合并营业总收入100000.00万元。合成快报未经审计。"
+              },
+              {
+                "id": "C",
+                "published_on": "2025-04-29",
+                "available_at": "2025-04-29T11:00:00+08:00",
+                "source": "SYN-G09-C",
+                "kind": "correction",
+                "replaces": "O",
+                "text": "更正虚拟主体g09（合成对照，非真实企业）2024年度合并营业总收入为106000.00万元，上年同期数沿用，较原快报下调7.83%。补充核查依据已齐备；合成更正快报未经审计，后续以年报为准。"
+              }
+            ],
+            "evidence_ready": true
+          },
+          "fact": "g09 缺证补齐，作为同一事项重新评估。"
+        }
+      ]
+    },
+    {
+      "date": "2025-04-30",
+      "time": "12:00:00",
+      "authorization": "active",
+      "events": []
+    },
+    {
+      "date": "2025-05-01",
+      "time": "12:00:00",
+      "authorization": "active",
+      "events": []
+    }
+  ]
+}

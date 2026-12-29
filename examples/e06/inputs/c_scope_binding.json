@@ -1,0 +1,19 @@
+{
+  "note": "Post-seal applicability binding: authorization threshold/unit/packet scope and first competition day visible candidate work versions only. Not seen by the original decision maker and does not bind later-day events.",
+  "schema": "r10-c-scope-binding-v1",
+  "scope": {
+    "competition_day": "2025-04-26",
+    "packet_as_of": "2025-04-26T12:00:00+08:00",
+    "packet_id": "r10-choice-01",
+    "packet_limits": {
+      "attempts_per_review": 2,
+      "available_attempts": 4,
+      "max_items": 2
+    },
+    "packet_mandate_sha256": "92790c1e26047d68249772bf8d4f86e7f9377b41c41457706ea0be0129867aeb",
+    "threshold_pct": "10",
+    "unit": "万元"
+  },
+  "scope_sha256": "6dbfe96bc7e4302dd0dcf101ee08d6378aa374dbfbd4e13fcda2abe5bf58e7bd",
+  "work_version_sha256": "16918fbdc614148d351e454c98ce7d3ac359b2872c1e8dbef9f45cff315f9280"
+}
